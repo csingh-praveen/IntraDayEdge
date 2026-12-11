@@ -8,7 +8,9 @@ PORT="${EDGE_PORT:-8765}"
 # pick the newest Python 3.11+ available (Homebrew / python.org first, then PATH)
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
-  for c in /usr/local/bin/python3.13 /usr/local/bin/python3.12 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 python3.13 python3.12 python3.11 python3; do
+  for c in /usr/local/bin/python3.14 /usr/local/bin/python3.13 /usr/local/bin/python3.12 /usr/local/bin/python3.11 \
+           /opt/homebrew/bin/python3.14 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 \
+           python3.14 python3.13 python3.12 python3.11 python3; do
     if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then PY="$c"; break; fi
   done
 fi
