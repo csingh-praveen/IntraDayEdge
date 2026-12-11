@@ -66,7 +66,15 @@ class Engine:
         d = db.get_state(self.con, "active_config")
         return Config.from_dict(d) if d else Config()
 
+    @property
+    def ledger(self) -> str:
+        return "paper" if self.feed == "kite" else "replay"
+
     def _build(self):
+        self.feed = db.get_state(self.con, "feed", "mock")
+        self.live = None
+        if self.feed == "kite":
+            return self._build_live()
         today = date.today()
         days = trading_days(today, WARMUP + REPLAY_DAYS)
         seed = int(os.environ.get("EDGE_SEED", "11"))
@@ -88,18 +96,99 @@ class Engine:
             self.log("info", "engine", f"Resumed replay at day {resume - WARMUP + 1} with paper equity ₹{self.core.acct.equity:,.0f}")
         self.seed = seed
         # a session interrupted mid-day is replayed from 09:15: drop its partial paper trades
-        self.con.execute("DELETE FROM trades WHERE ledger='paper' AND exit_ts >= ?", (str(days[resume]),))
+        self.con.execute("DELETE FROM trades WHERE ledger='replay' AND exit_ts >= ?", (str(days[resume]),))
         self.core.outbox = []
         self.core.trading_enabled = True
         self.synced_closed = len(self.core.closed)
         self.day_i = resume
         self.k = -1
         self.session_open = False
+        self._reconcile_gate()
+
+    def _reconcile_gate(self):
         prev = db.get_state(self.con, "open_positions", [])
         if prev:
             self.reconcile_required = prev
             self.core.entry_block["reconcile"] = "startup reconciliation pending"
             self.log("critical", "reconcile", f"Startup reconciliation gate: {len(prev)} persisted position(s) need confirmation")
+
+    # ------------------------------------------------------------------ live (Kite)
+    def _build_live(self):
+        from .live import LiveFeed
+        syms = [i.symbol for i in UNIVERSE]
+        self.live_logs: list = []
+        self.live = LiveFeed(syms, log=lambda lvl, msg: self.live_logs.append((lvl, msg)))
+        self.core = TradingCore(self.cfg, syms, mode="paper", quote_fn=self.live.quote)
+        self.core.trading_enabled = False
+        self.synced_closed = 0
+        self.session_open = False
+        self.session_done: str | None = None
+        self.k = -1
+        self.day_i = 0
+        self.market = None
+        ok, why = LiveFeed.credentials_ready()
+        if not ok:
+            self.live.status, self.live.error = "error", why
+            self.log("warning", "feed", f"Kite live feed not started: {why}")
+            return
+
+        def factory(symbols):
+            return TradingCore(self.cfg, symbols, mode="paper", quote_fn=self.live.quote)
+
+        def ready(core):
+            acct = db.get_state(self.con, "live_account")
+            if acct:
+                for k, v in acct.items():
+                    setattr(core.acct, k, tuple(v) if k.endswith("_key") else v)
+            core.trading_enabled = False
+            self._pending_core = core
+
+        self._pending_core = None
+        self.live.prepare(factory, ready)
+
+    def live_step(self):
+        """Drive the core from the wall clock: one call per engine loop."""
+        if getattr(self, "_pending_core", None) is not None:
+            self.core, self._pending_core = self._pending_core, None
+            self.synced_closed = 0
+            self._reconcile_gate()
+        for lvl, msg in self.live_logs[:]:
+            self.log(lvl, "feed", msg)
+            self.live_logs.remove((lvl, msg))
+        if not self.live or self.live.status != "ready":
+            return
+        from .live import SESSION_OPEN, slot_start
+        now = datetime.now(IST)
+        today = now.date()
+        c = self.core
+        if not self.session_open:
+            if now.weekday() < 5 and now.time() >= datetime.strptime("09:10", "%H:%M").time() \
+                    and now.time() < datetime.strptime("15:30", "%H:%M").time() and self.session_done != str(today):
+                c.start_session(today)
+                self.session_open, self.k = True, -1
+                self.log("info", "session", f"Live session {today} opened")
+            else:
+                return
+        for _ in range(80):  # catch up quickly after a mid-day start
+            ts = slot_start(today, self.k + 1)
+            grace = 6 if self.live.live_from and ts < self.live.live_from else 2
+            if now < ts + timedelta(minutes=5, seconds=grace):
+                break
+            bars, idx = self.live.bars_for_slot(ts)
+            c.trading_enabled = self.status == "RUNNING"
+            c.on_slot(bars, idx)
+            self.k += 1
+            self.last_bar_wall = time.time()
+            if self.k >= 74:
+                c.end_session()
+                self.session_open, self.session_done = False, str(today)
+                from dataclasses import asdict
+                db.put_state(self.con, "live_account", asdict(c.acct))
+                ds = c.daily_stats[-1] if c.daily_stats else {}
+                self.log("info", "eod", f"Live session {today} closed · P&L ₹{ds.get('pnl', 0):,.0f} · {ds.get('trades', 0)} trades")
+                break
+            now = datetime.now(IST)
+        self.write_charts()
 
     def _play_day_instant(self, d):
         self.core.start_session(d)
@@ -120,9 +209,23 @@ class Engine:
         if time.time() - self.ntp_checked > 300:
             self.ntp = ntp_offset()
             self.ntp_checked = time.time()
-        items = [
-            ("kite_token", "Kite access token valid", "pass", "Mock feed in use: no broker token needed"),
-            ("ws_stream", "Market data stream", "pass", "Mock replay stream connected"),
+        if self.feed == "kite":
+            from .live import LiveFeed
+            ok, why = LiveFeed.credentials_ready()
+            info = self.live.info() if self.live else {}
+            kite_items = [
+                ("kite_token", "Kite access token valid", "pass" if ok else "fail", "logged in for today" if ok else why),
+                ("ws_stream", "Market data stream (Kite WebSocket)",
+                 "pass" if info.get("ws_connected") else ("warn" if info.get("status") == "warming" else "fail"),
+                 {"warming": "loading history and connecting…", "ready": f"connected · {info.get('symbols', 0)} stocks"}.get(info.get("status"), info.get("error") or "not connected")
+                 if not info.get("ws_connected") else f"connected · {info.get('symbols', 0)} stocks · {info.get('ticks', 0)} ticks"),
+            ]
+        else:
+            kite_items = [
+                ("kite_token", "Kite access token valid", "pass", "Mock feed in use: no broker token needed"),
+                ("ws_stream", "Market data stream", "pass", "Mock replay stream connected"),
+            ]
+        items = kite_items + [
             ("ntp", "Clock synced to NTP (< 1 s)",
              "warn" if self.ntp is None else ("pass" if abs(self.ntp) < 1 else ("warn" if abs(self.ntp) < 3 else "fail")),
              "NTP unreachable from this machine" if self.ntp is None else f"offset {self.ntp * 1000:.0f} ms"),
@@ -219,8 +322,31 @@ class Engine:
             c.cfg = self.cfg
             self.log("info", "config", f"Config {self.cfg.version()} loaded")
             return "reloaded"
+        if cmd == "set_feed":
+            feed = a.get("feed")
+            if feed not in ("mock", "kite"):
+                raise RuntimeError("feed must be mock or kite")
+            if c.active():
+                raise RuntimeError("Close open positions before switching the data feed")
+            if self.live:
+                self.live.stop()
+            db.put_state(self.con, "feed", feed)
+            self.status = "STOPPED"
+            self._build()
+            self.log("info", "feed", f"Data feed switched to {'Kite live' if feed == 'kite' else 'mock replay'}")
+            return f"feed {feed}"
+        if cmd == "kite_reconnect":
+            if self.feed != "kite":
+                return "mock feed in use"
+            if c.active():
+                raise RuntimeError("Close open positions before reconnecting")
+            if self.live:
+                self.live.stop()
+            self.status = "STOPPED"
+            self._build()
+            return "reconnecting"
         if cmd == "reset_paper":
-            self.con.execute("DELETE FROM trades WHERE ledger='paper'")
+            self.con.execute("DELETE FROM trades WHERE ledger=?", (self.ledger,))
             self.con.execute("DELETE FROM events")
             db.put_state(self.con, "open_positions", [])
             db.put_state(self.con, "replay_cursor", {})
@@ -277,7 +403,7 @@ class Engine:
     def sync(self):
         c = self.core
         for t in c.closed[self.synced_closed:]:
-            db.insert_trade(self.con, "paper", "paper", t.to_dict())
+            db.insert_trade(self.con, self.ledger, self.ledger, t.to_dict())
         self.synced_closed = len(c.closed)
         out, c.outbox = c.outbox, []
         for e in out:
@@ -295,7 +421,7 @@ class Engine:
         dp = c.day_pnl() if c.day else 0.0
         week = eq - acct.week_start
         month = eq - acct.month_start
-        today = str(c.day) if c.day else (str(self.market.days[self.day_i - 1]) if self.day_i else "")
+        today = str(c.day) if c.day else (str(self.market.days[self.day_i - 1]) if self.day_i and self.market else "")
         closed_today = [p.to_dict() for p in c.closed if p.exit_ts and p.exit_ts[:10] == today]
         burst = sum(1 for t in self.errors if time.time() - t < 60)
         stale = time.time() - self.last_bar_wall
@@ -303,7 +429,8 @@ class Engine:
         for x in c.candidates[:40]:
             cands.append({k: v for k, v in x.items() if k not in ("sig",)})
         return {
-            "status": self.status, "feed": "MOCK REPLAY", "mode": "PAPER",
+            "status": self.status, "feed": "KITE LIVE" if self.feed == "kite" else "MOCK REPLAY", "feed_mode": self.feed,
+            "ledger": self.ledger, "live": self.live.info() if self.live else None, "mode": "PAPER",
             "sim_time": now_sim, "day": today, "slot": self.k, "speed": self.speed,
             "config_version": self.cfg.version(), "regime": c.regime, "event_day": c.event_day,
             "equity": eq, "realized_equity": acct.equity, "starting_equity": r.starting_equity,
@@ -323,8 +450,9 @@ class Engine:
                                upnl=p.unrealized(c.last_px.get(p.symbol, p.entry))) for p in c.active()],
             "closed_today": closed_today,
             "candidates": cands,
-            "data": {"stale_s": stale if self.status == "RUNNING" else 0, "symbols": len(c.symbols),
-                     "failed_symbols": 0, "last_bar": now_sim, "source": "mock"},
+            "data": {"stale_s": (self.live.stale_seconds() if self.live else stale) if self.status == "RUNNING" else 0,
+                     "symbols": len(c.symbols), "failed_symbols": len(self.live.missing) if self.live else 0,
+                     "last_bar": now_sim, "source": self.feed},
             "errors_per_min": burst,
             "checklist": self.checklist(),
             "reconcile": self.reconcile_required,
@@ -332,7 +460,7 @@ class Engine:
             "daily_stats": c.daily_stats[WARMUP:][-60:],
             "strategy_disabled": c.strategy_disabled,
             "push_configured": notify.configured(),
-            "progress": {"day_index": self.day_i - WARMUP + 1, "days": REPLAY_DAYS},
+            "progress": {"day_index": self.day_i - WARMUP + 1, "days": REPLAY_DAYS} if self.feed == "mock" else None,
         }
 
     def write_charts(self):
@@ -363,9 +491,15 @@ class Engine:
         c = self.core
         if self.status != "RUNNING":
             return
-        stale = time.time() - self.last_bar_wall
-        block_s = max(self.cfg.engine.stale_block_s, self.speed * 10)
-        flat_s = max(self.cfg.engine.stale_flatten_s, self.speed * 40)
+        if self.live:
+            if not self.session_open:
+                return
+            stale = self.live.stale_seconds()
+            block_s, flat_s = self.cfg.engine.stale_block_s, self.cfg.engine.stale_flatten_s
+        else:
+            stale = time.time() - self.last_bar_wall
+            block_s = max(self.cfg.engine.stale_block_s, self.speed * 10)
+            flat_s = max(self.cfg.engine.stale_flatten_s, self.speed * 40)
         if stale > block_s and not c.kill["tripped"]:
             c.trip_kill(f"Market data stale > {block_s:.0f}s", flatten=False)
         if stale > flat_s:
@@ -381,17 +515,20 @@ class Engine:
         next_bar = time.time()
         stop = {"flag": False}
         signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
-        self.log("info", "engine", f"Engine started (pid {os.getpid()}) · feed MOCK REPLAY · config {self.cfg.version()}")
+        self.log("info", "engine", f"Engine started (pid {os.getpid()}) · feed {'KITE LIVE' if self.feed == 'kite' else 'MOCK REPLAY'} · config {self.cfg.version()}")
         self.write_charts()
         while not stop["flag"]:
             t0 = time.time()
             try:
                 self.handle_commands()
-                n = 0
-                while self.status == "RUNNING" and time.time() >= next_bar and n < 25:
-                    self.step()
-                    n += 1
-                    next_bar = max(next_bar + self.speed, time.time() - self.speed * 2)
+                if self.feed == "kite":
+                    self.live_step()
+                else:
+                    n = 0
+                    while self.status == "RUNNING" and time.time() >= next_bar and n < 25:
+                        self.step()
+                        n += 1
+                        next_bar = max(next_bar + self.speed, time.time() - self.speed * 2)
                 self.guards()
                 self.sync()
                 snap = self.snapshot()
@@ -402,7 +539,8 @@ class Engine:
                 self.errors.append(time.time())
                 traceback.print_exc()
                 self.core.entry_block["db"] = "engine error: entries blocked until reviewed"
-            time.sleep(max(0.03, min(hb_every, self.speed) - (time.time() - t0)))
+            period = hb_every if self.feed == "kite" else min(hb_every, self.speed)
+            time.sleep(max(0.03, period - (time.time() - t0)))
         self.log("warning", "engine", "Engine stopped")
 
 

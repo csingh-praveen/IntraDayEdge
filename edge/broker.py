@@ -2,9 +2,7 @@
 
 * TickBarBuilder: aggregates WebSocket ticks into 5-minute IST bars (DATA-08). Ticks at or
   after 15:30 (closing auction / post-close) are dropped.
-* KiteFeed: skeleton for Zerodha Kite Connect live data. Credentials come only from the
-  environment (KITE_API_KEY, KITE_ACCESS_TOKEN); never from the UI, SQLite or logs.
-  Not exercised in this build: the app runs on the mock feed until you connect Kite.
+* Live market data (Kite Connect) lives in kite.py / live.py: market data only, no orders.
 * LiveOrderGateway: Phase P7. Deliberately not implemented. Every call refuses unless the
   config switch, the EDGE_ALLOW_LIVE=1 environment variable AND all §11.2 promotion gates
   pass, and even then it raises, because P7 needs its own spec, SEBI retail-algo controls
@@ -51,21 +49,6 @@ class TickBarBuilder:
             if now >= bar.ts + timedelta(minutes=5):
                 self.on_bar(s, bar)
                 del self.cur[s]
-
-
-class KiteFeed:
-    def __init__(self):
-        self.api_key = os.environ.get("KITE_API_KEY")
-        self.access_token = os.environ.get("KITE_ACCESS_TOKEN")
-
-    def available(self) -> tuple[bool, str]:
-        if not (self.api_key and self.access_token):
-            return False, "KITE_API_KEY / KITE_ACCESS_TOKEN not set"
-        try:
-            import kiteconnect  # noqa: F401
-        except ImportError:
-            return False, "kiteconnect package not installed"
-        return True, "credentials present"
 
 
 class LiveTradingDisabled(RuntimeError):

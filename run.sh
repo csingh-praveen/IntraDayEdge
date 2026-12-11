@@ -26,7 +26,7 @@ case "$PWD" in
     DEFAULT_HOME="$HOME/Library/Application Support/IntraDayEdge" ;;
   *) DEFAULT_HOME="$PWD" ;;
 esac
-EDGE_HOME="${EDGE_HOME:-$DEFAULT_HOME}"
+export EDGE_HOME="${EDGE_HOME:-$DEFAULT_HOME}"
 VENV="${EDGE_VENV:-$EDGE_HOME/.venv}"
 export EDGE_DB="${EDGE_DB:-$EDGE_HOME/data/edge.db}"
 LOGS="$EDGE_HOME/logs"

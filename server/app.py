@@ -17,12 +17,13 @@ from datetime import date
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from edge import db
 from edge.backtest import ABLATIONS, WF_GRID
-from edge.broker import KiteFeed, LiveOrderGateway
+from edge import kite
+from edge.broker import LiveOrderGateway
 from edge.config import Config
 from edge.health import strategy_health
 from edge.universe import UNIVERSE
@@ -113,7 +114,7 @@ async def command(req: Request):
     body = await req.json()
     cmd = body.get("cmd")
     allowed = {"start", "pause", "kill", "reset_kill", "confirm_reconcile", "set_speed", "close_position",
-               "override", "reload_config", "reset_paper"}
+               "override", "reload_config", "reset_paper", "set_feed", "kite_reconnect"}
     if cmd not in allowed:
         raise HTTPException(400, "unknown command")
     cid = db.send_command(con, cmd, body.get("args") or {})
@@ -178,7 +179,7 @@ def health(ledger: str = "paper"):
 @app.get("/api/report/eod")
 def eod(day: str | None = None):
     from edge.backtest import breakdown, metrics
-    rows = _trades("paper")
+    rows = _trades((db.get_state(con, "engine") or {}).get("ledger", "replay"))
     if not rows:
         return {"day": day, "trades": []}
     day = day or rows[-1]["exit_ts"][:10]
@@ -374,6 +375,106 @@ def research_meta():
             "trial_count": con.execute("SELECT COUNT(*) FROM runs").fetchone()[0]}
 
 
+# ------------------------------------------------------------------ Kite Connect (market data only)
+def _local_only(req: Request):
+    host = req.client.host if req.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        raise HTTPException(403, "Kite credentials can only be managed from this computer")
+
+
+def redirect_url(req: Request) -> str:
+    port = req.url.port or 8765
+    return f"http://127.0.0.1:{port}/api/kite/callback"
+
+
+@app.get("/api/kite/status")
+def kite_status(req: Request = None):
+    s = kite.load_secrets()
+    fresh = kite.token_fresh(s)
+    snap = db.get_state(con, "engine") or {}
+    detail = ("API key not set" if not s.get("api_key") else "API secret not set" if not s.get("api_secret") and not fresh
+              else "Not logged in today" if not s.get("access_token") else "Login expired (resets 06:00 IST)" if not fresh else "ok")
+    try:
+        import websockets  # noqa: F401
+        ws_lib = True
+    except ImportError:
+        ws_lib = False
+    return {
+        "api_key": kite.mask(s.get("api_key")), "has_secret": bool(s.get("api_secret")),
+        "logged_in": fresh, "user_id": s.get("user_id") if fresh else None, "user_name": s.get("user_name") if fresh else None,
+        "token_issued_at": s.get("token_issued_at"), "detail": detail,
+        "from_env": [k for k in ("KITE_API_KEY", "KITE_API_SECRET", "KITE_ACCESS_TOKEN") if __import__("os").environ.get(k)],
+        "secrets_file": str(kite._secrets_file()), "redirect_url": redirect_url(req) if req else "http://127.0.0.1:8765/api/kite/callback",
+        "feed": snap.get("feed_mode", "mock"), "live": snap.get("live"), "websockets_installed": ws_lib,
+    }
+
+
+@app.post("/api/kite/credentials")
+async def kite_credentials(req: Request):
+    _local_only(req)
+    b = await req.json()
+    key, secret = (b.get("api_key") or "").strip(), (b.get("api_secret") or "").strip()
+    if not key and not secret:
+        raise HTTPException(400, "Enter the API key and/or API secret")
+    if key and not key.isalnum():
+        raise HTTPException(400, "The API key should be letters and digits only")
+    cur = kite.load_secrets()
+    if key and key != cur.get("api_key"):
+        kite.clear_token()  # a token belongs to one API key
+    kite.save_secrets(api_key=key or None, api_secret=secret or None)
+    return {"ok": True, "api_key": kite.mask(key or cur.get("api_key")), "has_secret": bool(secret or cur.get("api_secret"))}
+
+
+@app.get("/api/kite/login")
+def kite_login(req: Request):
+    _local_only(req)
+    s = kite.load_secrets()
+    if not s.get("api_key"):
+        raise HTTPException(400, "Save your Kite API key first")
+    return RedirectResponse(kite.KiteREST(s["api_key"]).login_url(), status_code=302)
+
+
+def _callback_page(ok: bool, msg: str) -> HTMLResponse:
+    color = "#16a34a" if ok else "#dc2626"
+    import html as _h
+    return HTMLResponse(f"""<!doctype html><meta charset="utf-8"><title>Kite login</title>
+<body style="font-family:-apple-system,system-ui,sans-serif;background:#0b0f17;color:#e6e9ef;display:grid;place-items:center;height:100vh;margin:0">
+<div style="max-width:440px;text-align:center"><div style="font-size:40px;color:{color}">{'✓' if ok else '✕'}</div>
+<h2 style="margin:8px 0">{'Kite connected' if ok else 'Kite login failed'}</h2><p style="color:#9aa3b2">{_h.escape(msg)}</p>
+<p><a href="/#data" style="color:#7c9cff">Back to IntraDay Edge</a></p></div>
+{'<script>setTimeout(()=>location.href="/#data",1500)</script>' if ok else ''}</body>""", status_code=200 if ok else 400)
+
+
+@app.get("/api/kite/callback")
+def kite_callback(req: Request, request_token: str | None = None, status: str | None = None, action: str | None = None):
+    _local_only(req)
+    if status and status != "success" or not request_token:
+        return _callback_page(False, "Zerodha did not return a login token. Try Log in to Kite again.")
+    s = kite.load_secrets()
+    if not s.get("api_key") or not s.get("api_secret"):
+        return _callback_page(False, "Save your API key and API secret on the Market Data page first.")
+    try:
+        rest = kite.KiteREST(s["api_key"])
+        d = rest.generate_session(request_token, s["api_secret"])
+    except Exception as e:  # noqa: BLE001
+        return _callback_page(False, str(e))
+    from datetime import datetime
+    kite.save_secrets(access_token=d["access_token"], token_issued_at=datetime.now(kite.IST).isoformat(),
+                      token_date=str(datetime.now(kite.IST).date()), user_id=d.get("user_id"), user_name=d.get("user_name"))
+    db.log_event(con, datetime.now(kite.IST).isoformat(), "success", "feed", f"Kite login OK for {d.get('user_id')} (token valid until 06:00 IST)")
+    snap = db.get_state(con, "engine") or {}
+    if snap.get("feed_mode") == "kite":
+        db.send_command(con, "kite_reconnect", {})
+    return _callback_page(True, f"Logged in as {d.get('user_name') or d.get('user_id')}. The token stays on this Mac and expires at 06:00 IST.")
+
+
+@app.post("/api/kite/logout")
+def kite_logout(req: Request):
+    _local_only(req)
+    kite.clear_token()
+    return {"ok": True}
+
+
 # ------------------------------------------------------------------ live (P7) status
 @app.get("/api/live")
 def live_status():
@@ -381,7 +482,8 @@ def live_status():
     paper = _trades("paper")
     sessions = len({t["exit_ts"][:10] for t in paper})
     gw = LiveOrderGateway(cfg)
-    kite_ok, kite_msg = KiteFeed().available()
+    st = kite_status()
+    kite_ok, kite_msg = st["logged_in"], ("logged in for today" if st["logged_in"] else st["detail"])
     gates = [
         {"gate": "Research → Paper: §11.1 criteria on OOS + holdout", "pass": False, "detail": "Not yet evidenced on real data"},
         {"gate": "≥ 60 paper sessions", "pass": sessions >= 60, "detail": f"{sessions} sessions"},
