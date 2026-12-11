@@ -181,14 +181,23 @@ class Config:
 
 
 def _load(cls, d):
+    """Build a config from a dict, coercing values to each field's default type so that
+    1000000 and 1000000.0 (e.g. from the browser) give the same config version."""
     kwargs = {}
+    base = cls()
     for f in fields(cls):
         if f.name not in d:
             continue
         v = d[f.name]
-        default = f.default_factory() if callable(f.default_factory) else None  # type: ignore[misc]
-        if default is not None and is_dataclass(default):
+        default = getattr(base, f.name)
+        if is_dataclass(default):
             kwargs[f.name] = _load(type(default), v or {})
+        elif isinstance(default, bool):
+            kwargs[f.name] = bool(v)
+        elif isinstance(default, float) and isinstance(v, (int, float)):
+            kwargs[f.name] = float(v)
+        elif isinstance(default, int) and isinstance(v, (int, float)):
+            kwargs[f.name] = int(round(v))
         else:
             kwargs[f.name] = v
     return cls(**kwargs)

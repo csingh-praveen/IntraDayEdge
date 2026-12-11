@@ -226,3 +226,10 @@ def test_live_gateway_refuses():
     gw = LiveOrderGateway(Config())
     with pytest.raises(LiveTradingDisabled):
         gw.place_order("RELIANCE", 1)
+
+
+def test_config_version_stable_across_int_float_roundtrip():
+    d = Config().to_dict()
+    d["risk"]["starting_equity"] = 1000000          # browser sends ints for whole numbers
+    d["exits"]["target_r"] = 2
+    assert Config.from_dict(d).version() == Config().version()

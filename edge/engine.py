@@ -115,7 +115,8 @@ class Engine:
             notify.push(msg)
 
     def checklist(self) -> list[dict]:
-        frozen = self.con.execute("SELECT frozen FROM configs WHERE version=?", (self.cfg.version(),)).fetchone()
+        saved = self._active_config()
+        frozen = self.con.execute("SELECT frozen FROM configs WHERE version=?", (saved.version(),)).fetchone()
         if time.time() - self.ntp_checked > 300:
             self.ntp = ntp_offset()
             self.ntp_checked = time.time()
@@ -129,7 +130,8 @@ class Engine:
             ("surveillance", "Surveillance & price-band snapshot", "pass", "ASM/GSM/T2T snapshot loaded (sample)"),
             ("corp_actions", "Corporate-action resets applied", "pass", "No actions for today (sample)"),
             ("frozen_config", "Frozen, signed-off strategy config", "pass" if frozen and frozen["frozen"] else "fail",
-             f"config {self.cfg.version()}" + ("" if frozen and frozen["frozen"] else " is not frozen")),
+             f"config {saved.version()}" + (" frozen" if frozen and frozen["frozen"] else " is not frozen: use Freeze & sign off")
+             + ("" if saved.version() == self.cfg.version() else " · engine loads it on Start")),
             ("sleep", "OS sleep prevention (caffeinate)", "pass" if os.environ.get("EDGE_CAFFEINATED") == "1" else "warn",
              "caffeinate active" if os.environ.get("EDGE_CAFFEINATED") == "1" else "run via ./run.sh on macOS to keep awake"),
         ]
@@ -158,6 +160,10 @@ class Engine:
     def _dispatch(self, cmd, a):
         c = self.core
         if cmd == "start":
+            if not c.active() and self._active_config().version() != self.cfg.version():
+                self.cfg = self._active_config()
+                c.cfg = self.cfg
+                self.log("info", "config", f"Config {self.cfg.version()} loaded")
             ok, why = self.can_start()
             if not ok:
                 raise RuntimeError(f"Pre-market checklist failing: {why}")
