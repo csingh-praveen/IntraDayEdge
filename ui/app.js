@@ -236,6 +236,7 @@ function renderDashboard() {
     <div class="card span-4">
       <div class="card-h"><span class="card-t">Session</span><span class="spacer"></span><span class="pill ${running ? 'ok' : 'info'}"><span class="dot ${running ? 'live' : ''}"></span>${esc(s.status)}</span></div>
       <div class="mid">${tm(s.sim_time)} <span class="muted" style="font-size:14px;font-weight:500">IST · ${esc(phaseOf(s.sim_time))}</span></div>
+      ${!running && (s.checklist || []).some((c) => c.id === 'frozen_config' && c.status === 'fail') ? `<div class="callout warn" style="margin:10px 0 0">Config not frozen yet. <b>Start paper trading</b> will ask you to sign it off first.</div>` : ''}
       <div class="hint" style="margin-top:2px">Replay day ${s.progress?.day_index ?? '—'} of ${s.progress?.days ?? '—'} · ${esc(s.day || '')}</div>
       ${timeline(s.sim_time)}
       <div class="row" style="margin-top:16px">
@@ -308,8 +309,44 @@ function feedItem(e) {
   return `<div class="feed-item"><span class="feed-ic ${e.level}">${ic}</span><span>${esc(e.msg)}</span><span class="feed-t">${tm(e.ts)}</span></div>`;
 }
 async function startFlow() {
+  const cl = S.state.checklist || [];
+  if (cl.some((c) => c.id === 'frozen_config' && c.status === 'fail')) return freezeModal({ thenStart: true });
   try { await cmd('start', {}, 'Paper trading started'); }
-  catch (e) { if (/checklist/i.test(e.message)) location.hash = '#premarket'; }
+  catch (e) {
+    if (/frozen/i.test(e.message)) freezeModal({ thenStart: true });
+    else if (/checklist/i.test(e.message)) location.hash = '#premarket';
+  }
+}
+async function freezeModal({ thenStart = false, after } = {}) {
+  const c = await api('/api/config');
+  if (c.frozen && !thenStart) { toast('Config ' + c.version + ' is already frozen', 'success'); return; }
+  modal(`<h3>${thenStart ? 'One step before you start' : 'Freeze & sign off'}</h3>
+    <p class="hint">Paper trading only runs a <b>frozen, signed-off</b> strategy configuration, so every paper trade can be traced to exact settings (spec §12).
+    This freezes config <span class="mono">${esc(c.version)}</span>. Changing any setting later creates a new version that you freeze again.</p>
+    ${c.frozen ? '<div class="callout" style="margin:10px 0">This config is already frozen.</div>' : `<div class="field" style="margin-top:12px"><label>Signed off by</label><input type="text" id="who" placeholder="Your name" value="${esc(localStorage.signer || '')}"/></div>
+    <div class="field" style="margin-top:10px"><label>Note (optional)</label><input type="text" id="note" placeholder="e.g. V6.3 baseline for paper"/></div>`}
+    <div class="row" style="margin-top:16px;justify-content:flex-end"><button class="btn ghost" data-x>Cancel</button>
+    <button class="btn primary" id="go">${icon(thenStart ? 'play' : 'lock')}${c.frozen ? 'Start paper trading' : thenStart ? 'Freeze & start paper trading' : 'Freeze & sign off'}</button></div>`,
+  (o, close) => {
+    const who = $('#who', o); who && who.focus();
+    $('[data-x]', o).onclick = close;
+    const go = async () => {
+      try {
+        if (!c.frozen) {
+          const name = ($('#who', o).value || '').trim();
+          if (!name) { toast('Enter your name to sign off', 'error'); $('#who', o).focus(); return; }
+          localStorage.signer = name;
+          await api('/api/config/freeze', { method: 'POST', body: { signed_off_by: name, note: $('#note', o).value } });
+          toast('Config ' + c.version + ' frozen and signed off', 'success');
+        }
+        close();
+        if (thenStart) { await new Promise((r) => setTimeout(r, 700)); await cmd('start', {}, 'Paper trading started'); }
+        after && after();
+      } catch (e) { toast(e.message, 'error'); }
+    };
+    $('#go', o).onclick = go;
+    o.addEventListener('keydown', (e) => { if (e.key === 'Enter') go(); });
+  });
 }
 function skeletonPage() {
   return `<div class="bento">${[5, 4, 3, 7, 5].map((n) => `<div class="card span-${n}"><div class="skeleton" style="width:40%"></div><div class="skeleton" style="margin-top:14px;height:60px"></div></div>`).join('')}</div>`;
@@ -609,8 +646,8 @@ function renderPremarket() {
   v.innerHTML = `<div class="bento">
     <div class="card span-7"><div class="card-h"><span class="card-t lg">Pre-market checklist</span><span class="spacer"></span><span class="pill ${fails.length ? 'bad' : 'ok'}">${fails.length ? fails.length + ' blocking' : 'Ready'}</span></div>
       ${cl.map((c) => `<div class="cl-item"><span class="cl-ic ${c.status}">${{ pass: '✓', warn: '!', fail: '✗', override: '↷' }[c.status]}</span><div><div style="font-weight:600">${esc(c.label)}</div><div class="hint">${esc(c.detail)}</div></div>
-        ${c.status === 'fail' ? (c.id === 'frozen_config' ? `<a class="btn sm" href="#settings">Freeze config</a> <button class="btn sm ghost" data-ovr="${c.id}">Override</button>` : `<button class="btn sm" data-ovr="${c.id}">Override</button>`) : ''}</div>`).join('')}
-      <div class="row" style="margin-top:14px"><input type="text" id="plNote" placeholder="Override note (logged)" style="max-width:320px"/><span class="spacer"></span><button class="btn primary" id="plStart" ${fails.length ? 'disabled' : ''}>${icon('play')}Start paper trading</button></div></div>
+        ${c.status === 'fail' ? (c.id === 'frozen_config' ? `<button class="btn sm primary" id="plFreeze">Freeze &amp; sign off</button> <button class="btn sm ghost" data-ovr="${c.id}">Override</button>` : `<button class="btn sm" data-ovr="${c.id}">Override</button>`) : ''}</div>`).join('')}
+      <div class="row" style="margin-top:14px"><input type="text" id="plNote" placeholder="Override note (logged)" style="max-width:320px"/><span class="spacer"></span><button class="btn primary" id="plStart" ${fails.length && !(fails.length === 1 && fails[0].id === 'frozen_config') ? 'disabled' : ''}>${icon('play')}Start paper trading</button></div></div>
     <div class="card span-5"><div class="card-h"><span class="card-t lg">Startup reconciliation</span></div>
       ${s.reconcile?.length ? `<div class="callout warn">The engine restarted with ${s.reconcile.length} persisted open position(s). New entries stay blocked until you confirm these are flat at the broker (paper: treated as closed).</div>
         <div class="table-wrap" style="margin:12px 0"><table><tbody>${s.reconcile.map((p) => `<tr><td class="sym">${esc(p.symbol)}</td><td>${dirChip(p.direction)}</td><td class="r num">${p.qty}</td><td class="r num">${px(p.entry)}</td></tr>`).join('')}</tbody></table></div>
@@ -619,6 +656,7 @@ function renderPremarket() {
       <ol class="hint" style="padding-left:18px;margin:8px 0 0"><li>Press KILL (or K) to block entries and flatten paper positions.</li><li>If the engine is down: open Kite → Positions → exit each MIS position.</li><li>Confirm zero open positions and pending orders in Kite.</li><li>Record what happened in Logs before resetting the kill switch.</li></ol></div></div>`;
   $$('[data-ovr]').forEach((b) => (b.onclick = () => { const note = $('#plNote').value.trim(); if (!note) { toast('Add an override note first (it is logged)', 'error'); $('#plNote').focus(); return; } cmd('override', { item: b.dataset.ovr, note }, 'Override logged'); }));
   $('#plStart').onclick = startFlow;
+  const pf = $('#plFreeze'); pf && (pf.onclick = () => freezeModal({}));
   const rb = $('#recBtn'); rb && (rb.onclick = () => cmd('confirm_reconcile', {}, 'Reconciliation confirmed'));
 }
 
@@ -657,12 +695,13 @@ async function renderSettings() {
     $$('[data-sec]').forEach((el) => { const s = el.dataset.sec, k = el.dataset.k; patch[s] = patch[s] || {}; patch[s][k] = el.type === 'checkbox' ? el.checked : el.tagName === 'SELECT' ? el.value : Number(el.value); });
     return patch;
   };
-  $('#saveCfg').onclick = async () => { try { const r = await api('/api/config', { method: 'PUT', body: { patch: collect() } }); toast('Saved as config ' + r.version, 'success'); renderSettings(); } catch (e) { toast(e.message, 'error'); } };
+  $('#saveCfg').onclick = async () => {
+    try { const r = await api('/api/config', { method: 'PUT', body: { patch: collect() } });
+      toast(r.version === c.version ? 'No changes' : `Saved as config ${r.version}${r.frozen ? '' : ' · freeze it before paper trading'}`, 'success');
+      api('/api/command', { method: 'POST', body: { cmd: 'reload_config' } }).catch(() => {});
+      renderSettings(); } catch (e) { toast(e.message, 'error'); } };
   $('#preset').onchange = async (e) => { if (!e.target.value) return; try { const r = await api('/api/config', { method: 'PUT', body: { preset: e.target.value } }); toast('Preset loaded · config ' + r.version, 'success'); renderSettings(); } catch (err) { toast(err.message, 'error'); } };
-  $('#freezeCfg').onclick = () => modal(`<h3>Freeze & sign off config ${esc(c.version)}</h3><p class="hint">Paper trading only runs frozen, signed-off configurations. Any later change creates a new version.</p>
-      <div class="field"><label>Signed off by</label><input type="text" id="who" placeholder="Your name"/></div><div class="field" style="margin-top:10px"><label>Note</label><input type="text" id="note" placeholder="Why this config"/></div>
-      <div class="row" style="margin-top:14px;justify-content:flex-end"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" id="go">Freeze</button></div>`,
-    (o, close) => { $('[data-x]', o).onclick = close; $('#go', o).onclick = async () => { try { await api('/api/config/freeze', { method: 'POST', body: { signed_off_by: $('#who', o).value, note: $('#note', o).value } }); toast('Config frozen', 'success'); close(); renderSettings(); } catch (e) { toast(e.message, 'error'); } }; });
+  $('#freezeCfg').onclick = () => freezeModal({ after: renderSettings });
   $('#reloadEng').onclick = () => cmd('reload_config', {}, 'Engine reloaded config');
   $('#resetPaper').onclick = () => modal(`<h3>Reset paper ledger?</h3><p class="hint">Deletes paper trades and logs, and restarts the replay. Backtest runs are kept.</p><div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn ghost" data-x>Cancel</button><button class="btn primary" id="go">Reset</button></div>`,
     (o, close) => { $('[data-x]', o).onclick = close; $('#go', o).onclick = async () => { await cmd('reset_paper', {}, 'Paper ledger reset'); close(); }; });
