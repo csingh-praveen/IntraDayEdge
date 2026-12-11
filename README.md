@@ -40,6 +40,9 @@ simulates fills and exits, and shows it all in a modern web dashboard.
    - Press **KILL** (or the `K` key) at any time to block entries and flatten everything.
 
 Your paper ledger, configs and research runs are kept in `data/edge.db` on your Mac (not in git).
+If the folder is inside Google Drive, iCloud, Dropbox or OneDrive, `run.sh` keeps the Python
+environment, database and logs in `~/Library/Application Support/IntraDayEdge` instead, so the
+cloud sync never touches them (override with `EDGE_HOME`).
 To update later: `git pull`, then start again; `run.sh` reinstalls dependencies only when
 `requirements.txt` changes.
 

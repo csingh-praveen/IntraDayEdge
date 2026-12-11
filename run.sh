@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")"
 PORT="${EDGE_PORT:-8765}"
 
-# pick the newest Python 3.11+ available
+# pick the newest Python 3.11+ available (Homebrew / python.org first, then PATH)
 PY="${PYTHON:-}"
 if [ -z "$PY" ]; then
-  for c in python3.13 python3.12 python3.11 python3; do
+  for c in /usr/local/bin/python3.13 /usr/local/bin/python3.12 /opt/homebrew/bin/python3.13 /opt/homebrew/bin/python3.12 python3.13 python3.12 python3.11 python3; do
     if command -v "$c" >/dev/null 2>&1 && "$c" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then PY="$c"; break; fi
   done
 fi
@@ -17,18 +17,31 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 
+# Keep the Python environment, database and logs OUT of cloud-synced folders (Google Drive,
+# iCloud, Dropbox): syncing thousands of venv files is slow and a synced SQLite file can corrupt.
+case "$PWD" in
+  *CloudStorage*|*"Google Drive"*|*"My Drive"*|*"Mobile Documents"*|*Dropbox*|*OneDrive*)
+    DEFAULT_HOME="$HOME/Library/Application Support/IntraDayEdge" ;;
+  *) DEFAULT_HOME="$PWD" ;;
+esac
+EDGE_HOME="${EDGE_HOME:-$DEFAULT_HOME}"
+VENV="${EDGE_VENV:-$EDGE_HOME/.venv}"
+export EDGE_DB="${EDGE_DB:-$EDGE_HOME/data/edge.db}"
+LOGS="$EDGE_HOME/logs"
+mkdir -p "$EDGE_HOME" "$(dirname "$EDGE_DB")" "$LOGS"
+[ "$EDGE_HOME" != "$PWD" ] && echo "→ Cloud-synced folder detected: environment, database and logs live in $EDGE_HOME"
+
 # create / refresh the virtual environment when requirements change
-STAMP=.venv/.requirements.sha
+STAMP="$VENV/.requirements.sha"
 REQ_SHA=$(shasum requirements.txt 2>/dev/null | cut -d' ' -f1 || sha1sum requirements.txt | cut -d' ' -f1)
-if [ ! -x .venv/bin/python ] || [ "$(cat "$STAMP" 2>/dev/null)" != "$REQ_SHA" ]; then
+if [ ! -x "$VENV/bin/python" ] || [ "$(cat "$STAMP" 2>/dev/null)" != "$REQ_SHA" ]; then
   echo "→ Setting up Python environment with $($PY --version) (first run takes about a minute)…"
-  "$PY" -m venv .venv
-  ./.venv/bin/python -m pip install --upgrade pip >/dev/null
-  ./.venv/bin/python -m pip install -r requirements.txt
+  "$PY" -m venv "$VENV"
+  "$VENV/bin/python" -m pip install --upgrade pip >/dev/null
+  "$VENV/bin/python" -m pip install -r requirements.txt
   echo "$REQ_SHA" > "$STAMP"
 fi
-source .venv/bin/activate
-mkdir -p data logs
+source "$VENV/bin/activate"
 
 if lsof -i ":$PORT" >/dev/null 2>&1; then
   echo "✗ Port $PORT is already in use (is IntraDay Edge already running?). Set EDGE_PORT to use another port."
@@ -37,7 +50,7 @@ fi
 
 command -v caffeinate >/dev/null 2>&1 && export EDGE_CAFFEINATED=1
 echo "→ Starting engine…"
-python -m edge.engine > logs/engine.log 2>&1 &
+python -m edge.engine > "$LOGS/engine.log" 2>&1 &
 ENGINE_PID=$!
 if [ "${EDGE_CAFFEINATED:-0}" = "1" ]; then
   caffeinate -dimsu -w "$ENGINE_PID" &
