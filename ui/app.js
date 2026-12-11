@@ -35,6 +35,7 @@ const I = {
   bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/>',
+  power: '<path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1011.4 0"/>',
   wifi: '<path d="M5 12.5a10 10 0 0114 0M8.5 16a5 5 0 017 0M2 9a15 15 0 0120 0"/><circle cx="12" cy="19.5" r="1"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 01-2 2H4a2 2 0 01-2-2v-6z"/>',
 };
@@ -96,7 +97,7 @@ document.documentElement.dataset.theme = S.theme;
 function connect() {
   const es = new EventSource('/api/stream');
   es.onmessage = (e) => { S.state = JSON.parse(e.data); onState(); };
-  es.onerror = () => { S.state = { ...S.state, engine_up: false, _disconnected: true }; renderChrome(); };
+  es.onerror = () => { if (S.quit) return es.close(); S.state = { ...S.state, engine_up: false, _disconnected: true }; renderChrome(); };
 }
 
 function onState() {
@@ -137,7 +138,7 @@ function renderChrome() {
   if (s.data?.stale_s > 30 && s.status === 'RUNNING') ban += `<div class="banner warn">DEGRADED · market data stale for ${Math.round(s.data.stale_s)}s</div>`;
   const bEl = $('#banners');
   if (bEl.dataset.html !== ban) { bEl.innerHTML = ban; bEl.dataset.html = ban; const rk = $('#resetKill'); rk && (rk.onclick = resetKillModal); }
-  $('#sidefoot').innerHTML = `Paper mode · no real orders<br><span class="mono">cfg ${esc(s.config_version || '—')}</span> · ${s.engine_up ? `<span class="up">● engine ${fx(s.heartbeat_age, 1)}s</span>` : '<span class="down">● engine down</span>'}`;
+  $('#sidefoot').innerHTML = `Paper mode · no real orders<br><span class="mono">cfg ${esc(s.config_version || '—')}</span> · ${s.engine_up ? `<span class="up">● engine ${fx(s.heartbeat_age, 1)}s</span>` : '<span class="down">● engine down</span>'}` + `<br><button class="btn sm ghost quit-btn" data-quit title="Stop the engine and close the app">${icon('power')}Quit app</button>`;
 }
 function resetKillModal() {
   modal(`<h3>Reset kill switch</h3><p class="hint">Reason: ${esc(S.state.kill?.reason)}. Confirm you have investigated the cause. Type <b>RESET</b> to re-enable new entries. This reset is audited.</p>
@@ -794,11 +795,26 @@ async function renderData() {
   }));
 }
 
+// ------------------------------------------------------------------ quit
+function quitModal() {
+  const n = (S.state.positions || []).length;
+  modal(`<h3>Quit IntraDay Edge?</h3><p class="hint">Stops the trading engine and this web app. ${n ? `<b>${n} open paper position(s)</b> will not be managed while it is stopped; on restart you will be asked to reconcile them.` : 'No positions are open.'}
+    Start it again by double-clicking <span class="mono">Start IntraDay Edge.command</span>.</p>
+    <div class="row" style="justify-content:flex-end;margin-top:14px"><button class="btn ghost" data-x>Cancel</button><button class="btn danger" id="go">${icon('power')}Quit</button></div>`,
+  (o, close) => { $('[data-x]', o).onclick = close; $('#go', o).onclick = async () => {
+    try { await api('/api/shutdown', { method: 'POST' }); } catch (e) {}
+    close(); S.quit = true;
+    document.body.innerHTML = `<div style="display:grid;place-items:center;height:100vh;text-align:center;font-family:var(--font, system-ui)"><div><h2>IntraDay Edge has stopped</h2>
+      <p class="hint">You can close this tab. To start again, double-click <span class="mono">Start IntraDay Edge.command</span> in the app folder.</p></div></div>`;
+  }; });
+}
+document.addEventListener('click', (e) => { if (e.target.closest('[data-quit]')) quitModal(); });
+
 // ------------------------------------------------------------------ palette & keys
 function palette() {
   const items = [...ROUTES.map((r) => ({ label: r.title, hint: 'Go to', run: () => (location.hash = '#' + r.id) })),
     { label: 'Start paper trading', hint: 'Action', run: startFlow }, { label: 'Pause engine', hint: 'Action', run: () => cmd('pause', {}, 'Paused') },
-    { label: 'Trip kill switch', hint: 'Action', run: killModal }, { label: 'Toggle light / dark theme', hint: 'Action', run: toggleTheme },
+    { label: 'Trip kill switch', hint: 'Action', run: killModal }, { label: 'Quit IntraDay Edge (stop engine & UI)', hint: 'Action', run: quitModal }, { label: 'Toggle light / dark theme', hint: 'Action', run: toggleTheme },
     { label: 'Download paper P&L CSV', hint: 'Export', run: () => (location.href = '/api/trades.csv?ledger=' + (S.state.ledger || 'replay')) }];
   const o = document.createElement('div');
   o.className = 'overlay';
