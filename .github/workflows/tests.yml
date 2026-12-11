@@ -1,0 +1,26 @@
+name: tests
+on:
+  push:
+  pull_request:
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-15-intel, macos-latest]
+        python: ["3.11", "3.12", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python -m pip install -r requirements.txt
+      - run: python -m pytest -q
+      - name: Smoke test engine + UI
+        run: |
+          python -m edge.engine > engine.log 2>&1 &
+          python -m uvicorn server.app:app --port 8765 > server.log 2>&1 &
+          for i in $(seq 1 90); do curl -sf localhost:8765/api/state | grep -q '"engine_up": *true' && break; sleep 2; done
+          curl -sf localhost:8765/api/state | python -c "import json,sys; d=json.load(sys.stdin); assert d['engine_up'], d; print('engine up', d['status'])"
+          curl -sf localhost:8765/ | grep -q "IntraDay Edge"

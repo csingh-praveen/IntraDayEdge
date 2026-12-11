@@ -1,0 +1,5 @@
+fastapi>=0.110
+uvicorn>=0.29
+numpy>=1.26
+pytest>=8.0
+# kiteconnect>=5.0   # only when you connect Zerodha live data (not needed for paper mode)

@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>IntraDay Edge</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%238b7bff'/><stop offset='1' stop-color='%232dd4ee'/></linearGradient></defs><rect width='32' height='32' rx='9' fill='url(%23g)'/><path d='M7 21l6-6 4 4 8-9' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/></svg>" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 16l6-6 4 4 8-9"/></svg></div>
+        <div><div class="brand-name">IntraDay Edge</div><div class="brand-sub">V6.3 · NSE cash</div></div>
+      </div>
+      <nav class="nav" id="nav"></nav>
+      <div class="sidebar-foot" id="sidefoot">Paper mode · no real orders</div>
+    </aside>
+    <main class="main">
+      <div id="banners"></div>
+      <header class="topbar">
+        <div class="page-title" id="pageTitle">Command Center</div>
+        <span class="pill paper"><span class="dot"></span>PAPER MODE</span>
+        <span class="pill" id="feedPill"><span class="dot"></span>—</span>
+        <span class="pill mono" id="clockPill">—</span>
+        <div class="spacer"></div>
+        <div class="search-trigger" id="searchTrigger" title="Command palette">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <span>Jump to…</span><span class="spacer"></span><span class="kbd">⌘K</span>
+        </div>
+        <button class="icon-btn" id="themeBtn" title="Toggle theme"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/></svg></button>
+        <button class="kill-btn" id="killBtn" title="Kill switch: block entries, cancel pending, flatten all (K)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 2v10M6.3 6.3a8 8 0 1011.4 0"/></svg>KILL
+        </button>
+      </header>
+      <section class="content"><div class="content-inner" id="view"></div></section>
+    </main>
+  </div>
+  <div class="toasts" id="toasts"></div>
+  <script src="/static/vendor/lightweight-charts.standalone.production.js"></script>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
