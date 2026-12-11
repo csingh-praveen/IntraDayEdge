@@ -33,4 +33,4 @@ jobs:
           for i in $(seq 1 20); do curl -sf localhost:8766/api/state >/dev/null || break; sleep 1; done
           ! curl -sf localhost:8766/api/state >/dev/null
           bash stop.sh
-          ! pgrep -f 'edge.engine'
+          ! pgrep -f -- '-m edge[.]engine'

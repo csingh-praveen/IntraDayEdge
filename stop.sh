@@ -13,7 +13,7 @@ for f in "$RUN/server.pid" "$RUN/engine.pid"; do
   [ -f "$f" ] && PIDS="$PIDS $(cat "$f")"
 done
 # also catch copies started some other way (e.g. by hand), only this user's
-PIDS="$PIDS $(pgrep -u "$(id -u)" -f 'uvicorn server.app:app' 2>/dev/null) $(pgrep -u "$(id -u)" -f 'python[0-9.]* -m edge.engine' 2>/dev/null)"
+PIDS="$PIDS $(pgrep -u "$(id -u)" -f 'uvicorn server.app:app' 2>/dev/null) $(pgrep -u "$(id -u)" -f '[Pp]ython[0-9.]* -m edge[.]engine' 2>/dev/null)"
 PIDS=$(echo $PIDS | tr ' ' '\n' | sort -u | grep -E '^[0-9]+$' || true)
 if [ -z "$PIDS" ]; then
   echo "IntraDay Edge is not running."
