@@ -35,6 +35,7 @@ const I = {
   bolt: '<path d="M13 2L4 14h7l-1 8 9-12h-7z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   moon: '<path d="M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z"/>',
+  wifi: '<path d="M5 12.5a10 10 0 0114 0M8.5 16a5 5 0 017 0M2 9a15 15 0 0120 0"/><circle cx="12" cy="19.5" r="1"/>',
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 01-2 2H4a2 2 0 01-2-2v-6z"/>',
 };
 const icon = (n, extra = '') => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" ${extra}>${I[n]}</svg>`;
@@ -48,6 +49,7 @@ const ROUTES = [
   { id: 'health', title: 'Strategy Health', icon: 'pulse', group: 'Review' },
   { id: 'research', title: 'Research Lab', icon: 'flask', group: 'Research' },
   { id: 'premarket', title: 'Pre-Market Checklist', icon: 'check', group: 'Operate' },
+  { id: 'data', title: 'Market Data', icon: 'wifi', group: 'Operate' },
   { id: 'settings', title: 'Strategy & Risk', icon: 'sliders', group: 'Operate' },
   { id: 'logs', title: 'Logs & Diagnostics', icon: 'list', group: 'Operate' },
   { id: 'live', title: 'Go Live (P7)', icon: 'lock', group: 'Operate' },
@@ -87,7 +89,7 @@ function modal(html, onMount) {
 }
 
 // ------------------------------------------------------------------ state
-const S = { state: {}, route: 'dashboard', prevPnl: null, chartSym: 'RELIANCE', ledger: 'paper', theme: localStorage.theme || 'dark',
+const S = { state: {}, route: 'dashboard', prevPnl: null, chartSym: 'RELIANCE', ledger: null, theme: localStorage.theme || 'dark',
   scanFilter: 'all', expanded: new Set(), research: { tab: 'register' } };
 document.documentElement.dataset.theme = S.theme;
 
@@ -105,6 +107,7 @@ function onState() {
   const live = { dashboard: renderDashboard, scanner: renderScanner, positions: renderPositions, premarket: renderPremarket };
   if (live[S.route]) live[S.route](true);
   if (S.route === 'charts') updateChart();
+  if (S.route === 'data') updateDataLive();
 }
 
 // ------------------------------------------------------------------ chrome
@@ -237,12 +240,12 @@ function renderDashboard() {
       <div class="card-h"><span class="card-t">Session</span><span class="spacer"></span><span class="pill ${running ? 'ok' : 'info'}"><span class="dot ${running ? 'live' : ''}"></span>${esc(s.status)}</span></div>
       <div class="mid">${tm(s.sim_time)} <span class="muted" style="font-size:14px;font-weight:500">IST · ${esc(phaseOf(s.sim_time))}</span></div>
       ${!running && (s.checklist || []).some((c) => c.id === 'frozen_config' && c.status === 'fail') ? `<div class="callout warn" style="margin:10px 0 0">Config not frozen yet. <b>Start paper trading</b> will ask you to sign it off first.</div>` : ''}
-      <div class="hint" style="margin-top:2px">Replay day ${s.progress?.day_index ?? '—'} of ${s.progress?.days ?? '—'} · ${esc(s.day || '')}</div>
+      <div class="hint" style="margin-top:2px">${s.feed_mode === 'kite' ? `Live NSE data via Kite · ${esc(s.live?.status || 'idle')}${s.live?.ws_connected ? ' · stream connected' : ''} · <a href="#data">Market Data</a>` : `Replay day ${s.progress?.day_index ?? '—'} of ${s.progress?.days ?? '—'}`} · ${esc(s.day || '')}</div>
       ${timeline(s.sim_time)}
       <div class="row" style="margin-top:16px">
         ${running ? `<button class="btn" id="pauseBtn">${icon('pause')}Pause</button>` : `<button class="btn primary" id="startBtn">${icon('play')}Start paper trading</button>`}
-        <div class="col" style="flex:1;gap:2px"><span class="hint">Replay speed · <b id="spdLbl">${fx(s.speed, 2)}s</b> per 5-min bar</span>
-        <input type="range" id="spd" min="0.05" max="5" step="0.05" value="${s.speed}"/></div>
+        ${s.feed_mode === 'kite' ? `<span class="hint" style="flex:1">Bars close every 5 minutes on the exchange clock. Entries are simulated (paper ledger).</span>` : `<div class="col" style="flex:1;gap:2px"><span class="hint">Replay speed · <b id="spdLbl">${fx(s.speed, 2)}s</b> per 5-min bar</span>
+        <input type="range" id="spd" min="0.05" max="5" step="0.05" value="${s.speed}"/></div>`}
       </div>
       <div class="stat-row" style="margin-top:16px;grid-template-columns:repeat(3,1fr)">
         <div class="stat"><div class="label">Data</div><div class="v num" style="font-size:15px">${s.status === 'RUNNING' ? fx(s.data?.stale_s, 1) + 's old' : 'idle'}</div></div>
@@ -470,9 +473,9 @@ function tradeTable(rows, limit = 400) {
 async function renderJournal() {
   const v = $('#view');
   const runs = (await api('/api/runs')).filter((r) => r.kind === 'backtest' && r.status === 'done');
-  const opts = [['paper', 'Paper ledger'], ...runs.map((r) => ['bt:' + r.id, `Backtest ${r.id} · ${r.summary?.segment || ''} · ${new Date(r.ts * 1000).toLocaleString()}`])];
-  const sel = S.ledger;
-  const trades = sel === 'paper' ? await api('/api/trades?ledger=paper') : await api('/api/trades?ledger=backtest&run_id=' + sel.slice(3));
+  const opts = [['paper', 'Paper ledger · live Kite data'], ['replay', 'Mock replay ledger'], ...runs.map((r) => ['bt:' + r.id, `Backtest ${r.id} · ${r.summary?.segment || ''} · ${new Date(r.ts * 1000).toLocaleString()}`])];
+  const sel = S.ledger || S.state.ledger || 'replay';
+  const trades = !sel.startsWith('bt:') ? await api('/api/trades?ledger=' + sel) : await api('/api/trades?ledger=backtest&run_id=' + sel.slice(3));
   const rsArr = trades.map((t) => t.r_mult);
   const n = trades.length, wins = rsArr.filter((x) => x > 0);
   const exp = n ? rsArr.reduce((a, b) => a + b, 0) / n : 0;
@@ -480,7 +483,7 @@ async function renderJournal() {
   let eq = 0; const curve = [0, ...trades.map((t) => (eq += t.pnl))];
   v.innerHTML = `<div class="grid">
     <div class="card"><div class="row wrap"><span class="card-t lg">Ledger</span><select id="ledgerSel" style="width:auto;min-width:320px">${opts.map(([k, l]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
-      <span class="spacer"></span><a class="btn" href="/api/trades.csv?ledger=${sel === 'paper' ? 'paper' : 'backtest'}">${icon('dl')}Tax-ready P&amp;L CSV</a></div>
+      <span class="spacer"></span><a class="btn" href="/api/trades.csv?ledger=${sel.startsWith('bt:') ? 'backtest' : sel}">${icon('dl')}Tax-ready P&amp;L CSV</a></div>
       <p class="hint" style="margin:8px 0 0">Backtest, paper and (future) live ledgers are stored separately and never mixed.</p></div>
     <div class="stat-row">
       <div class="stat"><div class="label">Trades</div><div class="v num">${n}</div></div>
@@ -517,10 +520,10 @@ function scatter(trades) {
 // ------------------------------------------------------------------ health
 async function renderHealth() {
   const v = $('#view');
-  const src = S.healthSrc || 'paper';
+  const src = S.healthSrc || S.state.ledger || 'replay';
   const h = await api('/api/health?ledger=' + src);
   v.innerHTML = `<div class="card" style="margin-bottom:16px"><div class="row"><span class="card-t lg">Strategy decay monitor</span><span class="card-sub">Rolling 50-trade expectancy and lower CUSUM per strategy. Auto-disable below −0.10R or on CUSUM breach.</span><span class="spacer"></span>
-    <div class="seg" id="hSeg"><button data-k="paper" class="${src === 'paper' ? 'on' : ''}">Paper</button><button data-k="backtest" class="${src === 'backtest' ? 'on' : ''}">All backtests</button></div></div></div>
+    <div class="seg" id="hSeg"><button data-k="paper" class="${src === 'paper' ? 'on' : ''}">Paper (Kite data)</button><button data-k="replay" class="${src === 'replay' ? 'on' : ''}">Mock replay</button><button data-k="backtest" class="${src === 'backtest' ? 'on' : ''}">All backtests</button></div></div></div>
     <div class="bento">${Object.entries(h).map(([k, x]) => `<div class="card span-4"><div class="card-h">${stratChip(k)}<span class="spacer"></span><span class="chip ${/disable/.test(x.status) ? 'rejected' : x.status === 'healthy' ? 'accepted' : ''}">${esc(x.status)}</span></div>
       <div class="stat-row"><div class="stat"><div class="label">Trades</div><div class="v num">${x.n}</div></div><div class="stat"><div class="label">Expectancy</div><div class="v num ${cls(x.expectancy)}">${rr(x.expectancy)}</div></div><div class="stat"><div class="label">Rolling 50</div><div class="v num ${cls(x.rolling_last)}">${rr(x.rolling_last)}</div></div></div>
       <div class="label" style="margin-top:14px">Rolling expectancy</div>${sparkline(x.rolling, { h: 70 })}
@@ -728,7 +731,67 @@ async function renderLive() {
     <div class="col" style="margin-top:12px;text-align:left;width:100%">${Object.entries(l.gateway).map(([k, val]) => `<div class="row"><span class="cl-ic ${val ? 'pass' : 'fail'}" style="width:22px;height:22px">${val ? '✓' : '✗'}</span><span class="mono">${esc(k)}</span></div>`).join('')}</div></div></div>
     <div class="card span-7"><div class="card-h"><span class="card-t lg">Promotion gates (§11.2, §14)</span></div>${l.gates.map((g) => `<div class="cl-item"><span class="cl-ic ${g.pass ? 'pass' : 'fail'}">${g.pass ? '✓' : '✗'}</span><div><div style="font-weight:600">${esc(g.gate)}</div><div class="hint">${esc(g.detail)}</div></div></div>`).join('')}
     <div class="divider"></div><div class="row"><span class="card-t">Kite Connect data</span><span class="chip ${l.kite.ok ? 'accepted' : ''}">${esc(l.kite.detail)}</span></div>
-    <p class="hint">Credentials are read only from environment variables (KITE_API_KEY, KITE_ACCESS_TOKEN) and are never stored in the database or logs. Initial live sizing would start at 25% of validated risk, long-only.</p></div></div>`;
+    <p class="hint">Kite is used for market data only. Your API key, secret and daily token stay in a private file on this Mac (or environment variables), never in the database, logs or GitHub. Set them up on <a href="#data">Market Data</a>. Initial live sizing would start at 25% of validated risk, long-only.</p></div></div>`;
+}
+
+// ------------------------------------------------------------------ market data (Kite)
+function kiteLiveHtml(k, s) {
+  const l = s.live || k.live || {};
+  const on = s.feed_mode === 'kite';
+  const age = l.last_tick_age;
+  const row = (label, val, ok) => `<div class="cl-item"><span class="cl-ic ${ok == null ? 'warn' : ok ? 'pass' : 'fail'}">${ok == null ? '·' : ok ? '✓' : '✗'}</span><div><div style="font-weight:600">${label}</div><div class="hint">${val}</div></div></div>`;
+  if (!on) return `<div class="empty">The engine is on the mock replay feed. Switch to <b>Kite live</b> once you are logged in.</div>`;
+  return row('Kite session', k.logged_in ? `Logged in as ${esc(k.user_name || k.user_id || '')}` : esc(k.detail), k.logged_in)
+    + row('History warm-up & instruments', { idle: 'waiting for login', warming: 'Loading ~45 days of 5-minute history (takes 1–2 minutes)…', ready: `${l.symbols} stocks + NIFTY 50 resolved${(l.missing || []).length ? ' · skipped: ' + esc(l.missing.join(', ')) : ''}`, error: esc(l.error || 'failed') }[l.status] || esc(l.status || '—'), l.status === 'ready' ? true : l.status === 'warming' || l.status === 'idle' ? null : false)
+    + row('WebSocket stream', l.ws_connected ? `Connected · ${inr.format(l.ticks || 0)} ticks · last tick ${age == null ? '—' : fx(age, 1) + 's ago'}${l.reconnects ? ' · ' + l.reconnects + ' reconnects' : ''}` : esc(l.ws_error || (l.status === 'ready' ? 'connecting…' : 'not started')), l.ws_connected ? true : l.status === 'ready' ? false : null)
+    + (l.live_from ? row('Bars', `Built from live ticks from ${tm(l.live_from)} IST; earlier bars today come from Kite history`, true) : '')
+    + (Object.keys(l.renamed || {}).length ? `<p class="hint">Renamed on NSE: ${Object.entries(l.renamed).map(([a, b]) => esc(a) + ' → ' + esc(b)).join(', ')}</p>` : '');
+}
+function updateDataLive() {
+  const el = $('#kiteLive');
+  if (el && S.kite) el.innerHTML = kiteLiveHtml(S.kite, S.state);
+  const p = $('#feedNow'); if (p) p.textContent = S.state.feed_mode === 'kite' ? 'Kite live' : 'Mock replay';
+}
+async function renderData() {
+  const v = $('#view');
+  const k = (S.kite = await api('/api/kite/status'));
+  const s = S.state;
+  const step = (n, done, title, body) => `<div class="cl-item"><span class="cl-ic ${done ? 'pass' : 'warn'}">${done ? '✓' : n}</span><div style="flex:1"><div style="font-weight:600">${title}</div><div class="hint">${body}</div></div></div>`;
+  v.innerHTML = `<div class="bento">
+    <div class="card span-7"><div class="card-h"><span class="card-t lg">Connect Zerodha Kite (market data only)</span><span class="spacer"></span><span class="pill ${k.logged_in ? 'ok' : 'info'}"><span class="dot ${k.logged_in ? 'live' : ''}"></span>${k.logged_in ? 'Logged in today' : 'Not connected'}</span></div>
+      ${step(1, !!k.api_key, 'Create a Kite Connect app', `On <a href="https://developers.kite.trade" target="_blank" rel="noopener">developers.kite.trade</a> create an app on the <b>Connect</b> plan (live data + history). Set its <b>Redirect URL</b> to:
+        <div class="row" style="margin-top:6px"><input type="text" readonly value="${esc(k.redirect_url)}" class="mono" id="redir" style="max-width:380px"/><button class="btn sm" id="copyRedir">Copy</button></div>`)}
+      ${step(2, !!k.api_key && k.has_secret, 'Save the API key and secret on this Mac', `Stored in a private file (permissions 600) at <span class="mono">${esc(k.secrets_file)}</span>. Never in the database, logs or GitHub.
+        <div class="form-grid" style="margin-top:8px;grid-template-columns:1fr 1fr"><div class="field"><label>API key ${k.api_key ? `<span class="muted mono">(saved: ${esc(k.api_key)})</span>` : ''}</label><input type="text" id="kKey" autocomplete="off" spellcheck="false" placeholder="${k.api_key ? 'leave blank to keep' : 'api_key'}"/></div>
+        <div class="field"><label>API secret ${k.has_secret ? '<span class="muted">(saved)</span>' : ''}</label><input type="password" id="kSecret" autocomplete="new-password" placeholder="${k.has_secret ? 'leave blank to keep' : 'api_secret'}"/></div></div>
+        <div class="row" style="margin-top:8px"><button class="btn" id="kSave">Save on this Mac</button>${k.from_env.length ? `<span class="hint">Using environment variables: ${esc(k.from_env.join(', '))}</span>` : ''}</div>`)}
+      ${step(3, k.logged_in, 'Log in to Kite (every trading day)', `Kite tokens expire at 06:00 IST, so log in once each morning before 09:10. ${k.logged_in ? `Logged in as <b>${esc(k.user_name || k.user_id)}</b>.` : ''}
+        <div class="row" style="margin-top:8px"><a class="btn primary" id="kLogin" href="/api/kite/login" ${k.api_key && k.has_secret ? '' : 'aria-disabled="true" style="pointer-events:none;opacity:.5"'}>${icon('bolt')}Log in to Kite</a>${k.logged_in ? '<button class="btn ghost" id="kLogout">Log out</button>' : ''}</div>`)}
+      ${step(4, s.feed_mode === 'kite', 'Switch the engine to Kite live data', `Paper trading then runs on the real NSE session (09:15–15:30 IST) with simulated fills. Trades go to the separate <b>Paper</b> ledger; mock replay trades stay in the <b>Replay</b> ledger.
+        <div class="row" style="margin-top:8px"><div class="seg" id="feedSeg"><button data-k="mock" class="${s.feed_mode !== 'kite' ? 'on' : ''}">Mock replay</button><button data-k="kite" class="${s.feed_mode === 'kite' ? 'on' : ''}">Kite live</button></div><span class="hint">Now: <b id="feedNow"></b></span>
+        ${s.feed_mode === 'kite' ? '<button class="btn sm ghost" id="kReconnect">Reconnect</button>' : ''}</div>`)}
+      ${k.websockets_installed ? '' : '<div class="callout warn" style="margin-top:10px">The <span class="mono">websockets</span> package is missing. Restart the app with <span class="mono">./run.sh</span> to install it.</div>'}
+    </div>
+    <div class="card span-5"><div class="card-h"><span class="card-t lg">Live feed status</span></div><div id="kiteLive"></div>
+      <div class="divider"></div><div class="card-t">Good to know</div>
+      <ul class="hint" style="padding-left:18px;margin:8px 0 0"><li>Kite Connect costs ₹500/month per app; the free Personal plan has no market data.</li>
+      <li>The app never places orders through Kite. Live orders stay locked (Phase P7).</li>
+      <li>Starting mid-day is fine: earlier bars are back-filled from Kite history.</li>
+      <li>Keep the Mac awake and online during market hours; stale data trips the kill switch.</li></ul></div></div>`;
+  updateDataLive();
+  $('#copyRedir').onclick = async () => { try { await navigator.clipboard.writeText(k.redirect_url); toast('Redirect URL copied', 'success'); } catch (e) { $('#redir').select(); } };
+  $('#kSave').onclick = async () => {
+    const api_key = $('#kKey').value.trim(), api_secret = $('#kSecret').value.trim();
+    try { await api('/api/kite/credentials', { method: 'POST', body: { api_key, api_secret } }); $('#kSecret').value = ''; toast('Saved on this Mac', 'success'); renderData(); }
+    catch (e) { toast(e.message, 'error'); }
+  };
+  const lo = $('#kLogout'); lo && (lo.onclick = async () => { await api('/api/kite/logout', { method: 'POST' }); toast('Logged out of Kite', 'success'); renderData(); });
+  const rc = $('#kReconnect'); rc && (rc.onclick = () => cmd('kite_reconnect', {}, 'Reconnecting to Kite…'));
+  $$('#feedSeg button').forEach((b) => (b.onclick = async () => {
+    if (b.dataset.k === S.state.feed_mode) return;
+    if (b.dataset.k === 'kite' && !k.logged_in) { toast('Log in to Kite first (step 3)', 'error'); return; }
+    try { await cmd('set_feed', { feed: b.dataset.k }, b.dataset.k === 'kite' ? 'Switched to Kite live data · warming up…' : 'Switched to mock replay'); S.ledger = null; setTimeout(renderData, 800); } catch (e) {}
+  }));
 }
 
 // ------------------------------------------------------------------ palette & keys
@@ -736,7 +799,7 @@ function palette() {
   const items = [...ROUTES.map((r) => ({ label: r.title, hint: 'Go to', run: () => (location.hash = '#' + r.id) })),
     { label: 'Start paper trading', hint: 'Action', run: startFlow }, { label: 'Pause engine', hint: 'Action', run: () => cmd('pause', {}, 'Paused') },
     { label: 'Trip kill switch', hint: 'Action', run: killModal }, { label: 'Toggle light / dark theme', hint: 'Action', run: toggleTheme },
-    { label: 'Download paper P&L CSV', hint: 'Export', run: () => (location.href = '/api/trades.csv?ledger=paper') }];
+    { label: 'Download paper P&L CSV', hint: 'Export', run: () => (location.href = '/api/trades.csv?ledger=' + (S.state.ledger || 'replay')) }];
   const o = document.createElement('div');
   o.className = 'overlay';
   o.innerHTML = `<div class="palette"><input type="text" placeholder="Type a page, action or symbol…" autofocus/><div class="palette-list"></div></div>`;
@@ -776,7 +839,7 @@ document.addEventListener('keydown', (e) => {
 
 // ------------------------------------------------------------------ router
 const PAGES = { dashboard: renderDashboard, scanner: renderScanner, charts: renderCharts, positions: renderPositions, journal: renderJournal, health: renderHealth,
-  research: renderResearch, premarket: renderPremarket, settings: renderSettings, logs: renderLogs, live: renderLive };
+  research: renderResearch, premarket: renderPremarket, settings: renderSettings, logs: renderLogs, live: renderLive, data: renderData };
 function route() {
   const id = (location.hash || '#dashboard').slice(1);
   S.route = PAGES[id] ? id : 'dashboard';

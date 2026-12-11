@@ -40,7 +40,15 @@ def connect(path: Path | str | None = None) -> sqlite3.Connection:
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.executescript(SCHEMA)
+    _migrate(con)
     return con
+
+
+def _migrate(con) -> None:
+    # v2: mock-replay trades move from the "paper" ledger to "replay"; "paper" is now live-data paper trading
+    if get_state(con, "schema_ledgers") != 2:
+        con.execute("UPDATE trades SET ledger='replay', run_id='replay' WHERE ledger='paper'")
+        put_state(con, "schema_ledgers", 2)
 
 
 def put_state(con, key: str, value) -> None:
