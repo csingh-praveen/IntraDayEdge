@@ -85,7 +85,7 @@ class RiskCfg:
     giveback_pct: float = 50.0
     max_positions: int = 3
     max_trades_day: int = 5
-    max_aggregate_risk_pct: float = 0.75
+    max_aggregate_risk_pct: float = 1.25   # † tuned (spec V6.3: 0.75) - room for ~2-3 positions incl. gap allowance
     gap_allowance_atr: float = 0.25
     max_notional_pct: float = 40.0
     max_gross_pct: float = 120.0
@@ -96,11 +96,11 @@ class RiskCfg:
     max_spread_pct: float = 0.10
     max_spread_r: float = 0.20
     stop_min_atr: float = 0.25
-    stop_max_atr: float = 1.0
+    stop_max_atr: float = 1.5             # † tuned (spec V6.3: 1.0) - VWAP pullback stops sit beyond the swing
     stop_max_pct: float = 1.5
     stop_min_ticks: int = 5
     tick_size: float = 0.05
-    cost_to_r_max: float = 0.20
+    cost_to_r_max: float = 0.25           # † tuned (spec V6.3: 0.20)
     band_proximity_pct: float = 1.0
     event_day_risk_mult: float = 0.5
 

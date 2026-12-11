@@ -35,7 +35,9 @@ con = db.connect()
 pool: ProcessPoolExecutor | None = None
 
 PRESETS = {
-    "spec_v63": {"label": "V6.3 baseline (spec defaults)", "patch": {}},
+    "tuned": {"label": "Tuned defaults (starting points to test †)", "patch": {}},
+    "spec_v63": {"label": "V6.3 spec values (strict: very few trades)",
+                 "patch": {"risk": {"stop_max_atr": 1.0, "max_aggregate_risk_pct": 0.75, "cost_to_r_max": 0.20}}},
     "research_wide": {"label": "Research: wider stops (2× ATR)", "patch": {"risk": {"stop_max_atr": 2.0}}},
     "conservative": {"label": "Conservative: long-only, 0.15% risk",
                      "patch": {"risk": {"risk_per_trade_pct": 0.15, "max_positions": 2}, "filters": {"allow_shorts": False}}},

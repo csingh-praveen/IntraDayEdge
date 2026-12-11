@@ -132,7 +132,7 @@ def _core_with_candidate(market, **over):
 
 
 def test_cost_to_r_gate_rejects(market):
-    core, c = _core_with_candidate(market, cost_to_r=0.25)
+    core, c = _core_with_candidate(market, cost_to_r=Config().risk.cost_to_r_max + 0.01)
     ok, why = core._risk_check(c)
     assert not ok and "Cost-to-R" in why
 
@@ -140,7 +140,8 @@ def test_cost_to_r_gate_rejects(market):
 def test_stop_width_band(market):
     core, c = _core_with_candidate(market, r_ps=0.5)
     assert "too tight" in core._risk_check(c)[1]
-    core, c = _core_with_candidate(market, r_ps=6.0)
+    core, c = _core_with_candidate(market)
+    c["r_ps"] = c["atr5"] * (core.cfg.risk.stop_max_atr + 0.1)
     assert "too wide" in core._risk_check(c)[1]
 
 
