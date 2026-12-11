@@ -166,6 +166,7 @@ class Engine:
                     and now.time() < datetime.strptime("15:30", "%H:%M").time() and self.session_done != str(today):
                 c.start_session(today)
                 self.session_open, self.k = True, -1
+                self.caught_up = 0
                 self.log("info", "session", f"Live session {today} opened")
             else:
                 return
@@ -175,7 +176,17 @@ class Engine:
             if now < ts + timedelta(minutes=5, seconds=grace):
                 break
             bars, idx = self.live.bars_for_slot(ts)
-            c.trading_enabled = self.status == "RUNNING"
+            # bars that closed more than a minute ago (engine started mid-session) only update
+            # indicators: no paper trades are taken on the past
+            catch_up = (now - (ts + timedelta(minutes=5))).total_seconds() > 60
+            c.trading_enabled = self.status == "RUNNING" and not catch_up
+            if catch_up:
+                self.caught_up = getattr(self, "caught_up", 0) + 1
+            elif getattr(self, "caught_up", 0) and not getattr(self, "catchup_logged", None) == str(today):
+                self.catchup_logged = str(today)
+                end = (ts).strftime("%H:%M")
+                self.log("warning", "session", f"Started mid-session: {self.caught_up} earlier bars (09:15–{end}) were loaded for "
+                         f"indicators only. Opening-range setups need the engine running from 09:15; trading starts now.")
             c.on_slot(bars, idx)
             self.k += 1
             self.last_bar_wall = time.time()
@@ -405,6 +416,13 @@ class Engine:
         for t in c.closed[self.synced_closed:]:
             db.insert_trade(self.con, self.ledger, self.ledger, t.to_dict())
         self.synced_closed = len(c.closed)
+        sigs, c.signal_outbox = c.signal_outbox, []
+        for g in sigs:
+            keep = {k: g.get(k) for k in ("ts", "symbol", "strategy", "direction", "entry", "stop", "qty", "cost_to_r",
+                                          "failed", "caps", "status", "reason", "regime", "rvol")}
+            self.con.execute("INSERT INTO signals(ts,ledger,symbol,strategy,status,reason,json) VALUES(?,?,?,?,?,?,?)",
+                             (g.get("ts"), self.ledger, g.get("symbol"), g.get("strategy"), g.get("status"), g.get("reason"),
+                              json.dumps(keep, default=db._default)))
         out, c.outbox = c.outbox, []
         for e in out:
             if self.core.trading_enabled:
@@ -459,6 +477,7 @@ class Engine:
             "equity_curve": c.equity_curve[-900:][::3],
             "daily_stats": c.daily_stats[WARMUP:][-60:],
             "strategy_disabled": c.strategy_disabled,
+            "diag": dict(c.diag), "caught_up_bars": getattr(self, "caught_up", 0) if self.feed == "kite" else 0,
             "push_configured": notify.configured(),
             "progress": {"day_index": self.day_i - WARMUP + 1, "days": REPLAY_DAYS} if self.feed == "mock" else None,
         }

@@ -7,7 +7,8 @@ It never talks to a broker. All fills are simulated.
 from __future__ import annotations
 
 import math
-from collections import defaultdict, deque
+import re
+from collections import Counter, defaultdict, deque
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta
 
@@ -103,6 +104,7 @@ class TradingCore:
         self.positions: list[Position] = []
         self.closed: list[Position] = []
         self.signals: deque = deque(maxlen=400)
+        self.signal_outbox: list = []   # drained by the engine into the signals table
         self.events: deque = deque(maxlen=400)
         self.outbox: list[dict] = []   # drained by the paper engine
         self.risk_events: list[dict] = []
@@ -125,6 +127,7 @@ class TradingCore:
         self.suppressed = defaultdict(int)
         self.trading_enabled = True
         self.min_warm_sessions = 20
+        self.diag: Counter = Counter()   # why-no-trades counters for the current session
         self.strategy_disabled: dict[str, str] = {}
         self.events_calendar: dict = {}   # date iso -> {"market": [..], "symbols": {sym: type}}
 
@@ -194,6 +197,7 @@ class TradingCore:
             self.end_session()
         self.day = d
         self.k = -1
+        self.diag = Counter()
         self.trades_today = 0
         self.session_peak_pnl = 0.0
         self.entry_block.pop("loss_streak", None)
@@ -231,7 +235,7 @@ class TradingCore:
         if n:
             self.acct.loss_streak = self.acct.loss_streak + 1 if dp < 0 else 0
         self.daily_stats.append({"day": str(self.day), "pnl": dp, "trades": n, "equity": self.acct.equity,
-                                 "regime": self.regime})
+                                 "regime": self.regime, "diag": dict(self.diag.most_common(12))})
         for st in self.state.values():
             st.end_session()
         self.idx.end_session()
@@ -293,7 +297,10 @@ class TradingCore:
 
         # 7. signals -> score -> risk -> pending entries
         if self.trading_enabled:
+            self.diag["_slots_scanned"] += 1
             self._scan(bars, k)
+        else:
+            self.diag["_slots_not_trading"] += 1
 
         eq = self.equity_now()
         if bars and self.trading_enabled:
@@ -347,7 +354,11 @@ class TradingCore:
         sigs: list[Signal] = []
         for s in self.symbols:
             st = self.state[s]
-            if s not in bars or len(st.bars) != k + 1 or not st.warm(self.min_warm_sessions):
+            if s not in bars or len(st.bars) != k + 1:
+                self.diag["skip: no bar for this slot"] += 1
+                continue
+            if not st.warm(self.min_warm_sessions):
+                self.diag["skip: indicators not warmed up (needs 20 sessions of history)"] += 1
                 continue
             for fn in STRATEGY_FUNCS:
                 sig = fn(cfg, st, k, idx_above)
@@ -370,21 +381,28 @@ class TradingCore:
                                    - w.w_cost * c["cost_to_r"] - w.w_spread * c["spread_pen"])
         cands.sort(key=lambda c: -c["score"])
         self.candidates = (cands + [c for c in self.candidates if c["bar"] >= k - 6 and c not in cands])[:60]
+        self.diag["_setups_seen"] += len(cands)
         for c in cands:
             if c["status"] != "qualified":
+                for f in c["failed"]:
+                    self.diag[f"filter: {c['strategy']} · {f}"] += 1
                 self._record_signal(c)
                 continue
             ok, reason = self._risk_check(c)
             if ok:
                 c["status"] = "accepted"
+                self.diag["_accepted"] += 1
                 self._create_pending(c)
             else:
                 c["status"] = "rejected"
                 c["reason"] = reason
+                self.diag["risk: " + re.sub(r"\s*\(.*$", "", re.sub(r"[-\d.]+(?=\s*>)", "", reason)).replace("  ", " ").strip()] += 1
             self._record_signal(c)
 
     def _record_signal(self, c):
-        self.signals.append({k: v for k, v in c.items() if k not in ("sig",)})
+        rec = {k: v for k, v in c.items() if k not in ("sig",)}
+        self.signals.append(rec)
+        self.signal_outbox.append(rec)
 
     def _plan(self, sig: Signal) -> dict:
         """Size the trade and estimate friction (§9, §9.1)."""

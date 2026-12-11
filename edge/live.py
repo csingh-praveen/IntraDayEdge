@@ -50,6 +50,8 @@ class LiveFeed:
         self.builder = TickBarBuilder(self._on_bar)
         self.hist_cache: dict[datetime, dict[str, Bar]] = {}
         self.ticks = 0
+        self.last_close: dict[str, float] = {}
+        self.filled = 0
 
     # ------------------------------------------------------------------ setup
     @staticmethod
@@ -118,6 +120,9 @@ class LiveFeed:
                 bars = {s: b for s, lst in day.items() if s != INDEX_SYMBOL for b in lst if b.ts == ts}
                 if bars or ts in idx:
                     core.on_slot(bars, idx.get(ts))
+        for sym, lst in (by_day[max(by_day)] if by_day else {}).items():
+            if lst:
+                self.last_close[sym] = lst[-1].c
         core.end_session()
         core.outbox = []
         core.equity_curve = []
@@ -172,6 +177,22 @@ class LiveFeed:
                 self.builder.flush_due(ts + timedelta(minutes=5))
                 got = dict(self.completed.pop(ts, {}))
         idx = got.pop(INDEX_SYMBOL, None)
+        # A stock with no trades in a 5-minute window still needs a bar, or the strategy engine
+        # loses its slot alignment for that stock for the rest of the day: carry the last close.
+        for sym in self.tokens:
+            if sym == INDEX_SYMBOL:
+                continue
+            if sym in got:
+                self.last_close[sym] = got[sym].c
+            elif sym in self.last_close:
+                c = self.last_close[sym]
+                got[sym] = Bar(ts, c, c, c, c, 0.0, source="filled")
+                self.filled += 1
+        if idx is not None:
+            self.last_close[INDEX_SYMBOL] = idx.c
+        elif INDEX_SYMBOL in self.last_close:
+            c = self.last_close[INDEX_SYMBOL]
+            idx = Bar(ts, c, c, c, c, 0.0, source="filled")
         return got, idx
 
     def stale_seconds(self) -> float:
@@ -185,7 +206,7 @@ class LiveFeed:
         return {"status": self.status, "error": self.error, "symbols": len(self.tokens) - (1 if INDEX_SYMBOL in self.tokens else 0),
                 "missing": self.missing, "ws_connected": bool(t and t.connected), "ws_error": getattr(t, "last_error", ""),
                 "reconnects": getattr(t, "reconnects", 0), "last_tick_age": (time.time() - self.last_tick_wall) if self.last_tick_wall else None,
-                "ticks": self.ticks, "live_from": self.live_from.isoformat() if self.live_from else None,
+                "ticks": self.ticks, "filled_bars": self.filled, "live_from": self.live_from.isoformat() if self.live_from else None,
                 "renamed": {k: v for k, v in self.names.items() if k != v}}
 
     def stop(self):
