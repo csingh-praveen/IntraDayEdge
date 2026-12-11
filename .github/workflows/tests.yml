@@ -24,3 +24,13 @@ jobs:
           for i in $(seq 1 90); do curl -sf localhost:8765/api/state | grep -q '"engine_up": *true' && break; sleep 2; done
           curl -sf localhost:8765/api/state | python -c "import json,sys; d=json.load(sys.stdin); assert d['engine_up'], d; print('engine up', d['status'])"
           curl -sf localhost:8765/ | grep -q "IntraDay Edge"
+      - name: Launcher start/stop
+        run: |
+          EDGE_PORT=8766 EDGE_HOME="$RUNNER_TEMP/edgehome" bash run.sh > launcher.log 2>&1 &
+          for i in $(seq 1 120); do curl -sf localhost:8766/api/state | grep -q '"engine_up": *true' && break; sleep 2; done
+          curl -sf localhost:8766/api/state | grep -q '"engine_up": *true' || { cat launcher.log; exit 1; }
+          curl -sf -X POST localhost:8766/api/shutdown
+          for i in $(seq 1 20); do curl -sf localhost:8766/api/state >/dev/null || break; sleep 1; done
+          ! curl -sf localhost:8766/api/state >/dev/null
+          bash stop.sh
+          ! pgrep -f 'edge.engine'

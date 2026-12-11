@@ -137,6 +137,8 @@ button { font: inherit; color: inherit; }
 .btn:active { transform: scale(.97); }
 .btn:disabled { opacity: .45; cursor: not-allowed; }
 .btn.primary { background: var(--grad); border-color: transparent; color: #fff; box-shadow: 0 10px 24px -12px rgba(100,110,255,.8); }
+.btn.danger { background: var(--down); border-color: transparent; color: #fff; }
+.quit-btn { margin-top: 8px; width: 100%; justify-content: center; }
 .btn.ghost { background: transparent; }
 .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 8px; }
 .btn svg { width: 15px; height: 15px; }

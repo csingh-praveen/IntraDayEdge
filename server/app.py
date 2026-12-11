@@ -7,6 +7,9 @@ separate worker process so the dashboard stays responsive.
 from __future__ import annotations
 
 import asyncio
+import os
+import signal
+import threading
 import csv
 import io
 import json
@@ -474,6 +477,26 @@ def kite_callback(req: Request, request_token: str | None = None, status: str | 
 def kite_logout(req: Request):
     _local_only(req)
     kite.clear_token()
+    return {"ok": True}
+
+
+# ------------------------------------------------------------------ quit
+@app.post("/api/shutdown")
+def shutdown(req: Request):
+    """Quit the whole app (engine + web UI) from the browser. Local requests only."""
+    _local_only(req)
+    snap = db.get_state(con, "engine") or {}
+    hb = db.get_state(con, "heartbeat") or {}
+    from datetime import datetime
+    db.log_event(con, datetime.now(kite.IST).isoformat(), "warning", "engine",
+                 f"Quit from the app ({len(snap.get('positions', []))} open paper position(s))")
+    pid = hb.get("pid")
+    if pid and pid != os.getpid():
+        try:
+            os.kill(int(pid), signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            pass
+    threading.Timer(0.6, lambda: os.kill(os.getpid(), signal.SIGTERM)).start()
     return {"ok": True}
 
 

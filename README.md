@@ -29,7 +29,9 @@ simulates fills and exits, and shows it all in a modern web dashboard.
 3. **Start it**: double-click **`Start IntraDay Edge.command`** in Finder, or run `bash run.sh` in
    Terminal from the folder. The first start creates a private Python environment (`.venv`) and
    installs the dependencies, about a minute. Your browser opens **http://localhost:8765**.
-   Stop it with `Ctrl+C` or by closing the Terminal window.
+   **Stop it** any of these ways: click **Quit app** (bottom of the sidebar), double-click
+   **`Stop IntraDay Edge.command`**, press `Ctrl+C` in the launcher window, or close that window.
+   Double-clicking Start while it is already running just opens the browser.
    *If macOS says the `.command` file is from an unidentified developer (ZIP downloads only),
    right-click it → Open → Open, once, or use `bash run.sh`.*
 4. **First session**
