@@ -144,7 +144,10 @@ def test_live_feed_warms_up_and_builds_bars(tmp_path, monkeypatch):
                         "bids": [(10, 100.9, 1)], "asks": [(10, 101.1, 1)]}])
     bars, idx = feed.bars_for_slot(t0)
     b = bars["RELIANCE"]
-    assert (b.o, b.h, b.l, b.c, b.v) == (100.0, 102.0, 99.0, 101.0, 1000) and idx is None
+    assert (b.o, b.h, b.l, b.c, b.v) == (100.0, 102.0, 99.0, 101.0, 1000)
+    # TCS and the index had no ticks in this window: flat bars at the last close keep slots aligned
+    assert bars["TCS"].source == "filled" and bars["TCS"].v == 0 and bars["TCS"].o == bars["TCS"].c
+    assert idx is not None and idx.source == "filled"
     q = feed.quote("RELIANCE", 101.0)
     assert q["source"] == "live" and q["spread_pct"] == pytest.approx(0.2 / 101.0 * 100)
     # ticks in the closing auction are ignored

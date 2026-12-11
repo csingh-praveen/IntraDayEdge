@@ -208,6 +208,24 @@ function phaseOf(iso) {
 }
 
 // ------------------------------------------------------------------ dashboard
+const FILTER_TXT = { vol_contraction: 'pullback volume not low enough', zone: 'pullback did not reach VWAP/EMA', index: 'NIFTY against the trade', rvol: 'relative volume too low', ema: 'EMA 20/50 trend against', vwap: 'price on wrong side of VWAP', or_width: 'opening range too narrow/wide', gap: 'extreme gap day', impulse: 'no prior impulse' };
+function whyCard(s) {
+  const d = s.diag || {};
+  const scanned = d._slots_scanned || 0, idle = d._slots_not_trading || 0, seen = d._setups_seen || 0, acc = d._accepted || 0;
+  const rows = Object.entries(d).filter(([k]) => !k.startsWith('_')).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  const label = (k) => { const m = k.match(/^filter: (\S+) · (.+)$/); if (m) return `${STRAT[m[1]] || m[1]}: ${FILTER_TXT[m[2]] || m[2]}`; return k.replace(/^risk: /, 'Risk gate: ').replace(/^skip: /, 'Skipped: '); };
+  const max = Math.max(1, ...rows.map((r) => r[1]));
+  const late = s.feed_mode === 'kite' && (s.caught_up_bars || 0) > 3;
+  const funnel = (n, l, c = '') => `<div class="stat"><div class="label">${l}</div><div class="v num ${c}">${inr.format(n)}</div></div>`;
+  return `<div class="card span-12"><div class="card-h"><span class="card-t lg">Why ${acc ? 'these' : 'no'} trades today</span><span class="card-sub">every bar and setup the engine looked at this session</span></div>
+    ${late ? `<div class="callout warn" style="margin-bottom:10px">The engine started mid-session, so ${s.caught_up_bars} earlier bars were used for indicators only. Opening-range (ORB) setups form 09:15–09:30 and mostly trigger before 11:00: press <b>Start paper trading</b> before 09:15 to catch them.</div>` : ''}
+    ${idle && !scanned ? `<div class="callout warn" style="margin-bottom:10px">Paper trading was not running for any bar this session (${idle} bars passed while stopped or paused).</div>` : ''}
+    <div class="stat-row" style="grid-template-columns:repeat(5,1fr)">${funnel(scanned, 'Bars scanned')}${funnel(idle, 'Bars not trading')}${funnel(seen, 'Setups found')}${funnel(seen - acc, 'Blocked', seen - acc ? 'down' : '')}${funnel(acc, 'Orders', acc ? 'up' : '')}</div>
+    ${rows.length ? `<div class="col" style="gap:6px;margin-top:12px">${rows.map(([k, n]) => `<div class="row" style="gap:10px"><span style="width:46%">${esc(label(k))}</span><span class="scorebar" style="flex:1"><i style="width:${(n / max) * 100}%"></i></span><span class="num" style="width:56px;text-align:right">${n}</span></div>`).join('')}</div>`
+      : `<div class="empty" style="padding:14px">${scanned ? 'No setups have formed yet this session.' : 'Nothing scanned yet: start paper trading to see why setups pass or fail.'}</div>`}
+  </div>`;
+}
+
 function renderDashboard() {
   const s = S.state, v = $('#view');
   if (!s.status) { v.innerHTML = skeletonPage(); return; }
@@ -286,6 +304,7 @@ function renderDashboard() {
       : `<div class="empty">${icon('radar')}<div>No setups yet. ORB setups appear after 09:30.</div></div>`}
     </div>
 
+    ${whyCard(s)}
     <div class="card span-7">
       <div class="card-h"><span class="card-t lg">Session equity</span><span class="card-sub">daily paper results</span></div>
       ${dailyBars(s.daily_stats || [])}
