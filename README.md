@@ -98,6 +98,9 @@ Covers indicator resets, ORB breakout-close vs retest determinism, Cost-to-R mat
 slippage, stop band, pending-order cap, cooldown, short eligibility, kill switch and typed reset,
 daily loss trip, session cutoffs, no same-bar fills, determinism, CUSUM, DSR and the live lock.
 
+## Default values
+Three risk gates are looser than spec V6.3 (stop max 1.5× ATR, aggregate risk 1.25%, Cost-to-R 0.25), because the spec values blocked almost every trade. They are starting points to test; the exact V6.3 values are the "V6.3 spec values" preset. See [docs/TUNING.md](docs/TUNING.md).
+
 ## Live market data (Zerodha Kite Connect)
 Paper trading can run on the real NSE session with live Kite data. Orders are still simulated:
 the app has no order endpoints and live order placement stays locked (Phase P7).
