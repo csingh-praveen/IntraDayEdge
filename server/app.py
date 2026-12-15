@@ -41,6 +41,8 @@ PRESETS = {
     "tuned": {"label": "Tuned defaults (starting points to test †)", "patch": {}},
     "spec_v63": {"label": "V6.3 spec values (strict: very few trades)",
                  "patch": {"risk": {"stop_max_atr": 1.0, "max_aggregate_risk_pct": 0.75, "cost_to_r_max": 0.20}}},
+    "orb_long": {"label": "ORB breakout only, long only (best on real data so far †)",
+                 "patch": {"orb_retest": {"enabled": False}, "vwap": {"enabled": False}, "filters": {"allow_shorts": False}}},
     "research_wide": {"label": "Research: wider stops (2× ATR)", "patch": {"risk": {"stop_max_atr": 2.0}}},
     "conservative": {"label": "Conservative: long-only, 0.15% risk",
                      "patch": {"risk": {"risk_per_trade_pct": 0.15, "max_positions": 2}, "filters": {"allow_shorts": False}}},
