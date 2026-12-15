@@ -59,7 +59,8 @@ fi
 
 command -v caffeinate >/dev/null 2>&1 && export EDGE_CAFFEINATED=1
 echo "→ Starting engine…"
-python -m edge.engine > "$LOGS/engine.log" 2>&1 &
+echo "=== engine start $(date) ===" >> "$LOGS/engine.log"
+python -u -m edge.engine >> "$LOGS/engine.log" 2>&1 &
 ENGINE_PID=$!
 echo "$ENGINE_PID" > "$RUN/engine.pid"
 if [ "${EDGE_CAFFEINATED:-0}" = "1" ]; then

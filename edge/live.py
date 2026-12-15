@@ -33,7 +33,7 @@ class LiveFeed:
     def __init__(self, symbols: list[str], rest: KiteREST | None = None, ticker_factory=None, log=None):
         self.symbols = symbols
         self.rest = rest
-        self.ticker_factory = ticker_factory or (lambda key, tok, tokens, cb: KiteTicker(key, tok, tokens, cb))
+        self.ticker_factory = ticker_factory or (lambda key, tok, tokens, cb: KiteTicker(key, tok, tokens, cb, log=self.log))
         self.log = log or (lambda level, msg: None)
         self.status = "idle"         # idle | warming | ready | error
         self.error = ""
@@ -206,8 +206,38 @@ class LiveFeed:
         return {"status": self.status, "error": self.error, "symbols": len(self.tokens) - (1 if INDEX_SYMBOL in self.tokens else 0),
                 "missing": self.missing, "ws_connected": bool(t and t.connected), "ws_error": getattr(t, "last_error", ""),
                 "reconnects": getattr(t, "reconnects", 0), "last_tick_age": (time.time() - self.last_tick_wall) if self.last_tick_wall else None,
-                "ticks": self.ticks, "filled_bars": self.filled, "live_from": self.live_from.isoformat() if self.live_from else None,
+                "ticks": self.ticks, "tick_errors": getattr(t, "tick_errors", 0), "filled_bars": self.filled, "live_from": self.live_from.isoformat() if self.live_from else None,
                 "renamed": {k: v for k, v in self.names.items() if k != v}}
+
+    def watchdog(self) -> None:
+        """Called from the engine loop: restart the stream if its thread died or it went silent."""
+        t = self.ticker
+        if self.status != "ready" or t is None:
+            return
+        alive = getattr(t, "alive", lambda: True)()
+        silent = getattr(t, "last_msg", 0) and time.time() - t.last_msg > 20
+        if not alive or (silent and not t.connected):
+            self.log("warning", f"Kite stream {'thread stopped' if not alive else 'silent'}: restarting it ({getattr(t, 'last_error', '')})")
+            self.restart_stream()
+
+    def restart_stream(self, access_token: str | None = None) -> None:
+        """New WebSocket (e.g. after a re-login) without touching the session or indicators.
+        Bars for the slot that is forming now come from history, since ticks were missed."""
+        s = load_secrets()
+        if access_token or s.get("access_token"):
+            tok = access_token or s["access_token"]
+            self.rest = KiteREST(s["api_key"], tok) if not isinstance(self.rest, KiteREST) or self.rest.access_token != tok else self.rest
+        else:
+            tok = s.get("access_token")
+        old = self.ticker
+        if old:
+            old.stop()
+        now = datetime.now(IST)
+        with self.lock:
+            self.builder = TickBarBuilder(self._on_bar)
+            self.live_from = max(self.live_from or now, TickBarBuilder.bucket(now) + timedelta(minutes=5))
+        self.ticker = self.ticker_factory(s["api_key"], tok, list(self.tokens.values()), self.on_ticks)
+        self.ticker.start()
 
     def stop(self):
         if self.ticker:

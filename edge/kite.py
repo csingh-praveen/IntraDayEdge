@@ -271,58 +271,92 @@ def parse_binary(msg: bytes) -> list[dict]:
 
 class KiteTicker:
     """WebSocket client in a background thread. Calls on_ticks(list[dict]) for every frame,
-    reconnects with backoff, and records connection state for the health checks."""
+    reconnects quickly, and records connection state for the health checks.
 
-    def __init__(self, api_key: str, access_token: str, tokens: list[int], on_ticks, mode: str = "full", url: str = WS):
+    Kite sends a 1-byte heartbeat about every second even when prices do not change, so
+    `silence_s` without ANY frame means the connection is dead (half-open sockets are not
+    always noticed by TCP for minutes): the client drops it and reconnects."""
+
+    def __init__(self, api_key: str, access_token: str, tokens: list[int], on_ticks, mode: str = "full", url: str = WS,
+                 log=None, silence_s: float = 8.0):
         self.api_key, self.access_token = api_key, access_token
         self.tokens, self.on_ticks, self.mode, self.url = list(tokens), on_ticks, mode, url
+        self.log = log or (lambda level, msg: None)
+        self.silence_s = silence_s
         self.connected = False
         self.last_msg = 0.0
         self.last_error = ""
         self.reconnects = 0
+        self.tick_errors = 0
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def start(self):
-        self._thread = threading.Thread(target=lambda: asyncio.run(self._run()), daemon=True, name="kite-ws")
+        def target():
+            try:
+                asyncio.run(self._run())
+            except BaseException as e:  # noqa: BLE001 - the thread must never die silently
+                self.connected = False
+                self.last_error = f"stream thread ended: {type(e).__name__}: {e}"[:200]
+                self.log("critical", f"Kite stream thread ended: {type(e).__name__}: {e}")
+        self._thread = threading.Thread(target=target, daemon=True, name="kite-ws")
         self._thread.start()
+
+    def alive(self) -> bool:
+        return bool(self._thread and self._thread.is_alive()) and not self._stop.is_set()
 
     def stop(self):
         self._stop.set()
 
     async def _run(self):
         import websockets
-        backoff = 1
+        backoff = 1.0
         while not self._stop.is_set():
             try:
                 qs = urllib.parse.urlencode({"api_key": self.api_key, "access_token": self.access_token})
-                async with websockets.connect(f"{self.url}?{qs}", ping_interval=20, max_size=2**22,
+                async with websockets.connect(f"{self.url}?{qs}", ping_interval=10, ping_timeout=10, max_size=2**22,
+                                              open_timeout=10,
                                               ssl=ssl_context() if self.url.startswith("wss") else None) as ws:
-                    self.connected, backoff = True, 1
+                    self.connected, backoff = True, 1.0
+                    self.last_msg = time.time()
                     await ws.send(json.dumps({"a": "subscribe", "v": self.tokens}))
                     await ws.send(json.dumps({"a": "mode", "v": [self.mode, self.tokens]}))
+                    if self.reconnects:
+                        self.log("success", f"Kite stream reconnected (attempt {self.reconnects})")
                     while not self._stop.is_set():
                         try:
                             msg = await asyncio.wait_for(ws.recv(), timeout=1.0)
                         except asyncio.TimeoutError:
+                            if time.time() - self.last_msg > self.silence_s:
+                                raise ConnectionError(f"no data or heartbeat from Kite for {self.silence_s:.0f}s")
                             continue
                         self.last_msg = time.time()
                         if isinstance(msg, bytes):
-                            ticks = parse_binary(msg)
-                            if ticks:
-                                self.on_ticks(ticks)
+                            try:
+                                ticks = parse_binary(msg)
+                                if ticks:
+                                    self.on_ticks(ticks)
+                            except Exception as e:  # noqa: BLE001 - one bad frame must not drop the stream
+                                self.tick_errors += 1
+                                self.last_error = f"tick handling: {type(e).__name__}: {e}"[:200]
+                                if self.tick_errors <= 3:
+                                    self.log("warning", f"Skipped a bad Kite frame: {self.last_error}")
                         else:
                             try:
                                 j = json.loads(msg)
                                 if j.get("type") == "error":
                                     self.last_error = str(j.get("data"))
+                                    self.log("warning", f"Kite stream error: {self.last_error}")
                             except Exception:
                                 pass
             except Exception as e:  # noqa: BLE001
-                self.last_error = str(e)[:200]
+                self.last_error = f"{type(e).__name__}: {e}"[:200]
+            was = self.connected
             self.connected = False
             if self._stop.is_set():
                 break
             self.reconnects += 1
-            await asyncio.sleep(min(backoff, 30))
+            if was or self.reconnects <= 1 or self.reconnects % 10 == 0:
+                self.log("warning", f"Kite stream disconnected ({self.last_error}); reconnecting in {min(backoff, 5):.0f}s")
+            await asyncio.sleep(min(backoff, 5.0))
             backoff *= 2

@@ -192,3 +192,74 @@ def test_ledger_migration_moves_old_mock_trades(tmp_path):
     con.execute("UPDATE trades SET ledger='paper'")
     con = db.connect(p)  # runs once only: later live-data paper trades are left alone
     assert con.execute("SELECT ledger FROM trades").fetchone()[0] == "paper"
+
+
+def test_ticker_reconnects_when_kite_goes_silent():
+    """A half-open connection (no frames, no heartbeat) must be dropped and redialled quickly."""
+    import asyncio
+    import threading
+    import websockets
+    conns = []
+    ready = threading.Event()
+    box = {}
+
+    async def handler(ws):
+        conns.append(1)
+        await ws.recv()  # subscribe
+        await ws.recv()  # mode
+        ts = int(time.time())
+        await ws.send(_frame(_full_packet(5, 10.0, 100, ts, 9.9, 10.1)))
+        await asyncio.sleep(30)  # then silence
+
+    async def serve():
+        async with websockets.serve(handler, "127.0.0.1", 0) as srv:
+            box["port"] = srv.sockets[0].getsockname()[1]
+            ready.set()
+            await asyncio.sleep(12)
+
+    th = threading.Thread(target=lambda: asyncio.run(serve()), daemon=True)
+    th.start()
+    assert ready.wait(5)
+    got, logs = [], []
+    t = kite.KiteTicker("k", "t", [5], got.extend, url=f"ws://127.0.0.1:{box['port']}", log=lambda l, m: logs.append(m), silence_s=1.0)
+    t.start()
+    deadline = time.time() + 8
+    while time.time() < deadline and len(conns) < 2:
+        time.sleep(0.1)
+    t.stop()
+    assert len(conns) >= 2, logs
+    assert got and got[0]["token"] == 5
+    assert any("disconnected" in m for m in logs)
+
+
+def test_restart_stream_keeps_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("EDGE_SECRETS", str(tmp_path))
+    kite.save_secrets(api_key="k", access_token="t1", token_issued_at=datetime.now(IST).isoformat())
+    made = []
+
+    class T(FakeTicker):
+        def __init__(self, *a):
+            super().__init__(*a)
+            self.tok = a[1]
+            self.started = False
+            made.append(self)
+
+        def start(self):
+            self.started = self.connected = True
+
+        def alive(self):
+            return self.started
+
+    feed = LiveFeed(["RELIANCE"], rest=FakeRest(["RELIANCE"]), ticker_factory=lambda *a: T(*a))
+    feed.tokens = {"RELIANCE": 100}
+    feed.status = "ready"
+    feed.ticker = T("k", "t1", [100], None)
+    feed.ticker.start()
+    kite.save_secrets(access_token="t2")
+    feed.restart_stream()
+    assert made[-1].tok == "t2" and made[-1].started and made[-2].connected is False
+    # watchdog: a dead stream thread is restarted
+    made[-1].started = False
+    n = len(made)
+    feed.watchdog()
+    assert len(made) == n + 1
