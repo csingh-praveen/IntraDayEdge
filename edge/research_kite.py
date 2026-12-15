@@ -163,8 +163,12 @@ COMBOS = {
     "comboA": ("RVOL 1.2 + stop 2.0x", ["rvol12", "stop20"]),
     "comboB": ("RVOL 1.2 + stop 2.0x + long only", ["rvol12", "stop20", "longonly"]),
     "comboC": ("RVOL 1.2 + stop 2.0x + size 2%", ["rvol12", "stop20", "part2"]),
+    "orblong": ("ORB breakout only, long only", ["_orbbo", "longonly"]),
     "comboD": ("RVOL 1.2 + stop 2.0x + breakeven at 1R", ["rvol12", "stop20", "be"]),
 }
+
+
+VARIANTS["_orbbo"] = ("(internal)", {"orb_retest": {"enabled": False}, "vwap": {"enabled": False}})
 
 
 def _merge(*patches):
@@ -193,6 +197,7 @@ def study(cal_days: int = 200) -> dict:
     split = tdays[int(len(tdays) * 0.6)]
     eq0 = base["risk"]["starting_equity"]
     variants = dict(VARIANTS)
+    variants.pop("_orbbo", None)
     for k, (label, parts) in COMBOS.items():
         variants[k] = (label, _merge(*[VARIANTS[p][1] for p in parts]))
     res = {}
