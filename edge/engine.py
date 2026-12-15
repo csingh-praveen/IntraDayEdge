@@ -157,6 +157,7 @@ class Engine:
             self.live_logs.remove((lvl, msg))
         if not self.live or self.live.status != "ready":
             return
+        self.live.watchdog()
         from .live import SESSION_OPEN, slot_start
         now = datetime.now(IST)
         today = now.date()
@@ -349,6 +350,11 @@ class Engine:
         if cmd == "kite_reconnect":
             if self.feed != "kite":
                 return "mock feed in use"
+            if self.live and self.live.status == "ready" and self.session_open:
+                # e.g. a fresh daily login mid-session: swap the stream, keep today's session and indicators
+                self.live.restart_stream()
+                self.log("info", "feed", "Kite stream restarted with the new login; today's session and positions kept")
+                return "stream restarted"
             if c.active():
                 raise RuntimeError("Close open positions before reconnecting")
             if self.live:

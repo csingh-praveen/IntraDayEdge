@@ -135,6 +135,7 @@ function renderChrome() {
   if (s.kill?.tripped) ban += `<div class="banner kill">${icon('bolt', 'width=16')} KILL SWITCH TRIPPED · ${esc(s.kill.reason)} <span class="spacer"></span><button class="btn sm" id="resetKill">Reset (typed)</button></div>`;
   const blocks = Object.values(s.entry_block || {});
   if (blocks.length) ban += `<div class="banner warn">New entries blocked · ${esc(blocks.join(' · '))}${s.reconcile?.length ? ' <a href="#premarket" style="margin-left:8px">Reconcile →</a>' : ''}</div>`;
+  if (up && s.feed_mode === 'kite' && (s.live?.status === 'error' || (s.checklist || []).some((c) => c.id === 'kite_token' && c.status === 'fail'))) ban += `<div class="banner warn">Kite login needed for today (tokens expire at 06:00 IST) <a href="#data" style="margin-left:8px">Log in to Kite →</a></div>`;
   if (s.data?.stale_s > 30 && s.status === 'RUNNING') ban += `<div class="banner warn">DEGRADED · market data stale for ${Math.round(s.data.stale_s)}s</div>`;
   const bEl = $('#banners');
   if (bEl.dataset.html !== ban) { bEl.innerHTML = ban; bEl.dataset.html = ban; const rk = $('#resetKill'); rk && (rk.onclick = resetKillModal); }
